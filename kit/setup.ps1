@@ -20,10 +20,10 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'   # Invoke-WebRequest crawls with a progress bar on PowerShell 5.1
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$Root = (Resolve-Path -LiteralPath $Root).Path
+$Root = (Resolve-Path -LiteralPath $Root).ProviderPath
 if (-not $Data) { $Data = $Root }
 New-Item -ItemType Directory -Force -Path $Data | Out-Null
-$Data = (Resolve-Path -LiteralPath $Data).Path
+$Data = (Resolve-Path -LiteralPath $Data).ProviderPath
 $KitVersion   = (Get-Content -LiteralPath "$Root\kit\runtime-version.txt" -Raw).Trim()   # bumped only when the patched runtime changes
 $SaturnCommit = '26c9715e5493054b8a205aa31d73d8f125fdd8f5'
 $SaturnZip    = "https://codeload.github.com/sonsegajp/SaturnRecomp/zip/$SaturnCommit"
@@ -49,6 +49,33 @@ function Step([string]$m) { Write-Host ''; Write-Host "== $m" -ForegroundColor C
 # under 'Stop', PowerShell 5.1 would turn those into fatal errors.
 function Native([scriptblock]$b) { $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'; try { & $b } finally { $ErrorActionPreference = $old } }
 function Fail([string]$m) { Write-Host ''; Write-Host "SETUP FAILED: $m" -ForegroundColor Red; Stop-Transcript | Out-Null; exit 1 }
+
+# Current MSYS2 ships SDL2 as sdl2-compat, which loads SDL3.dll at run time (not an import, so it has to
+# be named here); SDL3 in turn imports libiconv-2.dll. Copy every MinGW DLL the runtime needs by following
+# import tables, so a newer MSYS2 cannot leave the game unable to start. Called on every setup, which also
+# repairs installs made before this was added. Does nothing if the build tools are not present.
+function Install-RuntimeDlls {
+    if (-not (Test-Path -LiteralPath "$mingw\objdump.exe") -or -not (Test-Path -LiteralPath "$runtime\saturnwin.exe")) { return }
+    $queue = New-Object System.Collections.Generic.Queue[string]
+    $seen = @{}
+    $queue.Enqueue("$runtime\saturnwin.exe")
+    if (Test-Path -LiteralPath "$runtime\chdcheck.exe") { $queue.Enqueue("$runtime\chdcheck.exe") }
+    if (Test-Path -LiteralPath "$mingw\SDL3.dll") { $queue.Enqueue("$mingw\SDL3.dll") }
+    while ($queue.Count) {
+        $f = $queue.Dequeue()
+        $key = [IO.Path]::GetFileName($f).ToLowerInvariant()
+        if ($seen.ContainsKey($key)) { continue }
+        $seen[$key] = 1
+        if ($f.StartsWith($mingw, [StringComparison]::OrdinalIgnoreCase)) { Copy-Item -LiteralPath $f -Destination $runtime -Force }
+        $imports = Native { & "$mingw\objdump.exe" -p $f 2>$null }
+        foreach ($line in $imports) {
+            # vulkan-1.dll is the system loader installed with the GPU driver: never shadow it with MSYS2's
+            if ("$line" -match 'DLL Name:\s*(\S+)' -and $Matches[1] -ne 'vulkan-1.dll' -and
+                (Test-Path -LiteralPath "$mingw\$($Matches[1])")) { $queue.Enqueue("$mingw\$($Matches[1])") }
+        }
+    }
+    Write-Host ('Runtime DLLs: ' + ((Get-ChildItem -LiteralPath $runtime -Filter *.dll | ForEach-Object Name) -join ', '))
+}
 
 function Pick-File([string]$title, [string]$filter) {
     Add-Type -AssemblyName System.Windows.Forms
@@ -187,6 +214,7 @@ if (-not $Rebuild -and (Test-Path -LiteralPath "$runtime\saturnwin.exe") -and (T
     (Get-Content -LiteralPath $stamp -Raw).Trim() -eq $KitVersion) {
     if ($isChd -and (Test-Path -LiteralPath "$runtime\chdcheck.exe")) { Test-ChdIsBaroque "$runtime\chdcheck.exe" }
     Step 'The runtime is already built for this version.'
+    Install-RuntimeDlls
     Stop-Transcript | Out-Null; exit 0
 }
 
@@ -308,9 +336,9 @@ if (-not (Test-Path -LiteralPath "$src\out\runtime-build\saturnwin.exe")) { Fail
 Step 'Installing'
 New-Item -ItemType Directory -Force -Path "$runtime\shaders" | Out-Null
 Copy-Item -LiteralPath "$src\out\runtime-build\saturnwin.exe" -Destination $runtime -Force
-Copy-Item -LiteralPath "$mingw\SDL2.dll" -Destination $runtime -Force
 Copy-Item -LiteralPath $chk -Destination $runtime -Force
 Copy-Item -Path "$src\runner\shaders\*.spv" -Destination "$runtime\shaders" -Force
+Install-RuntimeDlls
 Set-Content -LiteralPath $stamp -Value $KitVersion
 Write-Host ''
 Write-Host 'Setup complete. Starting Baroque...' -ForegroundColor Green
