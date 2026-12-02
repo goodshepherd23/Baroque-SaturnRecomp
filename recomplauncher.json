@@ -19,7 +19,7 @@
   ],
   "prepare": {
     "program": ["prepare-baroque.cmd"],
-    "args": ["-Disc", "{input:disc}", "-Bios", "{input:bios}", "-Install", "{install}", "-Local", "{local}"],
+    "args": ["-Disc", "{input:disc}", "-Bios", "{input:bios}", "-Install", "{install}"],
     "label": "Checking your disc and BIOS, then building the runtime (needs internet, about 10 minutes the first time)"
   },
   "start": {
