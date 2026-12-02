@@ -4,15 +4,15 @@
 param(
     [Parameter(Mandatory = $true)][string]$Disc,
     [Parameter(Mandatory = $true)][string]$Bios,
-    [Parameter(Mandatory = $true)][string]$Install,
-    [Parameter(Mandatory = $true)][string]$Local
+    [Parameter(Mandatory = $true)][string]$Install
 )
 $ErrorActionPreference = 'Stop'
 function Progress($p, $t) { Write-Host ("progress {0} {1}" -f $p, $t) }
 function Fail($m) { [Console]::Error.WriteLine($m); exit 1 }
 
-# The same data folder Baroque.exe uses: next to it when portable.txt exists.
-$Data = if (Test-Path -LiteralPath (Join-Path $Install 'portable.txt')) { $Install } else { Join-Path $Local 'Baroque-SaturnRecomp' }
+# RecompLauncher passes the game's data folder ({install}\recompdata); Baroque.exe uses it too.
+$Data = $env:RECOMPLAUNCHER_DATA
+if (-not $Data) { Fail 'RECOMPLAUNCHER_DATA is not set. This setup step is run by RecompLauncher; to set the game up yourself, run Baroque.exe.' }
 New-Item -ItemType Directory -Force -Path (Join-Path $Data 'disc') | Out-Null
 
 Progress 0.02 'Checking the BIOS and disc'
