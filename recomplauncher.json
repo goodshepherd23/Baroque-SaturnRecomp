@@ -20,8 +20,7 @@
   "prepare": {
     "program": ["prepare-baroque.cmd"],
     "args": ["-Disc", "{input:disc}", "-Bios", "{input:bios}", "-Install", "{install}", "-Local", "{local}"],
-    "label": "Checking your disc and BIOS, then building the runtime (needs internet, about 10 minutes the first time)",
-    "timeout": 3600
+    "label": "Checking your disc and BIOS, then building the runtime (needs internet, about 10 minutes the first time)"
   },
   "start": {
     "program": ["Baroque.exe"]
@@ -30,10 +29,7 @@
     {
       "id": "main",
       "format": "ini",
-      "file": [
-        {"path": "{install}/settings.ini", "if": "{install}/portable.txt"},
-        {"path": "{local}/Baroque-SaturnRecomp/settings.ini"}
-      ]
+      "file": [{"path": "{data}/settings.ini"}]
     }
   ],
   "settings": [
@@ -152,7 +148,7 @@
     }
   ],
   "saves": [
-    "{local}/Baroque-SaturnRecomp/game/backup.bin",
-    "{local}/Baroque-SaturnRecomp/settings.ini"
+    "{data}/game/backup.bin",
+    "{data}/settings.ini"
   ]
 }
