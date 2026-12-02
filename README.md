@@ -289,8 +289,16 @@ the game. They call the same `kit\setup.ps1` as `Baroque.exe`.
 
 The launcher's game page also shows the options from `settings.ini`: window mode, internal
 resolution (1x to 8x), texture filtering, FXAA, model smoothing, widescreen, frame interpolation,
-volume, mute and the audio buffer. It edits the same file F1 does, in the data folder (or beside
-`Baroque.exe` with `portable.txt`), so both always agree.
+volume, mute and the audio buffer. It edits the same file F1 does, in the data folder, so both
+always agree.
+
+Started from RecompLauncher, the data folder is the game's own `recompdata` folder inside its
+install folder (the launcher passes it as `RECOMPLAUNCHER_DATA`), even with `portable.txt`. The
+launcher then moves, backs up and uninstalls it along with the game. Nothing is moved there from
+`%LOCALAPPDATA%\Baroque-SaturnRecomp` or the app folder, and those are left as they are: if you
+played from RecompLauncher before, quit the game and copy your files (at least `game\backup.bin`
+and `settings.ini`) from `%LOCALAPPDATA%\Baroque-SaturnRecomp` into `recompdata` by hand, or
+restore your saves from the launcher's backups. Started without RecompLauncher, nothing changes.
 
 ## Legal
 
