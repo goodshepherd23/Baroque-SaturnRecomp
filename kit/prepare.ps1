@@ -11,8 +11,9 @@ $ErrorActionPreference = 'Stop'
 function Progress($p, $t) { Write-Host ("progress {0} {1}" -f $p, $t) }
 function Fail($m) { [Console]::Error.WriteLine($m); exit 1 }
 
-# The same data folder Baroque.exe uses: next to it when portable.txt exists.
-$Data = if (Test-Path -LiteralPath (Join-Path $Install 'portable.txt')) { $Install } else { Join-Path $Local 'Baroque-SaturnRecomp' }
+# The same data folder Baroque.exe uses: RecompLauncher's own when it passes one,
+# else next to it when portable.txt exists.
+$Data = if ($env:RECOMPLAUNCHER_DATA) { $env:RECOMPLAUNCHER_DATA } elseif (Test-Path -LiteralPath (Join-Path $Install 'portable.txt')) { $Install } else { Join-Path $Local 'Baroque-SaturnRecomp' }
 New-Item -ItemType Directory -Force -Path (Join-Path $Data 'disc') | Out-Null
 
 Progress 0.02 'Checking the BIOS and disc'

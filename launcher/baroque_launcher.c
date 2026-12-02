@@ -4,6 +4,8 @@
  * %LOCALAPPDATA%\Baroque-SaturnRecomp, outside the app folder, so a launcher
  * update that replaces the app folder cannot wipe them. A file named
  * portable.txt beside Baroque.exe keeps everything in the app folder instead.
+ * Started by RecompLauncher (RECOMPLAUNCHER_DATA set), everything goes in that
+ * folder, and nothing is moved there from the other places.
  *
  * 0. Moves what v0.1.1 and older kept in the app folder to the data folder,
  *    never replacing anything already there.
@@ -51,6 +53,7 @@
 static wchar_t root[PATHMAX];   /* app folder: Baroque.exe, kit\ */
 static wchar_t data[PATHMAX];   /* data folder: game\, bios\, settings.ini, runtime\, tools\, build\ */
 static int quiet;
+static int launcher_data;       /* data comes from RECOMPLAUNCHER_DATA */
 
 static void path(wchar_t *out, const wchar_t *rel) { swprintf(out, PATHMAX, L"%ls\\%ls", data, rel); }
 static int is_file(const wchar_t *p) { return GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES; }
@@ -68,6 +71,9 @@ static void fail(const wchar_t *msg) { note(msg); if (!quiet) MessageBoxW(NULL, 
 /* ---------------------------------------------------------- data folder */
 static void find_data(void) {
     wchar_t p[PATHMAX], local[PATHMAX];
+    /* RecompLauncher passes the game's own data folder; it wins over portable.txt. */
+    DWORD l = GetEnvironmentVariableW(L"RECOMPLAUNCHER_DATA", data, PATHMAX);
+    if (l && l < PATHMAX) { launcher_data = 1; CreateDirectoryW(data, NULL); return; }
     swprintf(p, PATHMAX, L"%ls\\portable.txt", root);
     DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", local, PATHMAX);
     if (is_file(p) || !n || n >= PATHMAX) { wcscpy(data, root); return; }
@@ -83,7 +89,7 @@ static void migrate(void) {
         L"game\\backup.bin", L"game\\cheats.txt", L"game\\console.bin", L"game\\game.toml",
         L"settings.ini", L"bios\\saturn.bin", L"power-restore.txt", L"tools", L"build", L"runtime" };
     static wchar_t from[PATHMAX], to[PATHMAX], parent[PATHMAX], msg[2 * PATHMAX + 128];
-    if (!_wcsicmp(root, data)) return;
+    if (launcher_data || !_wcsicmp(root, data)) return;
     for (size_t i = 0; i < sizeof items / sizeof *items; i++) {
         swprintf(from, PATHMAX, L"%ls\\%ls", root, items[i]); path(to, items[i]);
         DWORD a = GetFileAttributesW(from);
