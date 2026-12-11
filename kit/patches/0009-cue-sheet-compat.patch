@@ -1,0 +1,304 @@
+diff --git a/recompiler/src/disc.c b/recompiler/src/disc.c
+index bb56ff7..bb107a4 100644
+--- a/recompiler/src/disc.c
++++ b/recompiler/src/disc.c
+@@ -163,12 +163,27 @@ static int path_is_mp3(const char *path)
+ 
+ /* ------------------------------------------------------------------ open */
+ 
++/* Paths are UTF-8 throughout (game.toml is written that way). Windows' fopen()
++ * wants the ANSI code page instead, which fails on any non-ASCII name. */
++static FILE *disc_fopen(const char *path)
++{
++#ifdef _WIN32
++    wchar_t wide[2048];
++    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide,
++                            (int)(sizeof(wide) / sizeof(wide[0])))) {
++        FILE *f = _wfopen(wide, L"rb");
++        if (f) return f;
++    }
++#endif
++    return fopen(path, "rb");
++}
++
+ static int open_bin(disc *d, const char *path)
+ {
+     disc_file *df;
+     if (d->nfiles >= (int)(sizeof(d->files)/sizeof(d->files[0]))) return -1;
+     df = &d->files[d->nfiles];
+-    df->fp = fopen(path, "rb");
++    df->fp = disc_fopen(path);
+     if (!df->fp) return -1;
+     snprintf(df->path, sizeof(df->path), "%s", path);
+     fseek(df->fp, 0, SEEK_END);
+@@ -245,32 +260,121 @@ static char *mem_gets(char *line, size_t n, const char **mem)
+     return line;
+ }
+ 
++#ifdef _WIN32
++/* wide[n] -> malloc'd UTF-8, or NULL. */
++static char *utf8_from_wide(const wchar_t *wide, int n)
++{
++    int len = WideCharToMultiByte(CP_UTF8, 0, wide, n, NULL, 0, NULL, NULL);
++    char *out = len > 0 ? (char *)malloc((size_t)len + 1) : NULL;
++    if (!out) return NULL;
++    WideCharToMultiByte(CP_UTF8, 0, wide, n, out, len, NULL, NULL);
++    out[len] = 0;
++    return out;
++}
++#endif
++
++/* Load a cue sheet as NUL-terminated UTF-8 the caller frees. Sheets written by
++ * hand or by patching tools come as UTF-8 with or without a byte-order mark,
++ * UTF-16 (Notepad's "Unicode"), or the system's ANSI code page. */
++static char *load_cue_text(const char *path)
++{
++    FILE *f = disc_fopen(path);
++    char *raw;
++    size_t n;
++    if (!f) return NULL;
++    raw = (char *)calloc(1, (1u << 20) + 2);
++    if (!raw) { fclose(f); return NULL; }
++    n = fread(raw, 1, 1u << 20, f);
++    fclose(f);
++
++    if (n >= 3 && memcmp(raw, "\xEF\xBB\xBF", 3) == 0) {
++        memmove(raw, raw + 3, n - 3 + 1);
++        return raw;
++    }
++#ifdef _WIN32
++    {
++        char *out = NULL;
++        const uint8_t *b = (const uint8_t *)raw;
++        if (n >= 2 && ((b[0] == 0xFF && b[1] == 0xFE) || (b[0] == 0xFE && b[1] == 0xFF))) {
++            if (b[0] == 0xFE)
++                for (size_t i = 0; i + 1 < n; i += 2) {
++                    char t = raw[i]; raw[i] = raw[i + 1]; raw[i + 1] = t;
++                }
++            out = utf8_from_wide((const wchar_t *)raw + 1, (int)(n / 2 - 1));
++        } else if (n && !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, raw, (int)n, NULL, 0)) {
++            int wn = MultiByteToWideChar(CP_ACP, 0, raw, (int)n, NULL, 0);
++            wchar_t *wide = wn > 0 ? (wchar_t *)malloc((size_t)wn * sizeof(*wide)) : NULL;
++            if (wide) {
++                MultiByteToWideChar(CP_ACP, 0, raw, (int)n, wide, wn);
++                out = utf8_from_wide(wide, wn);
++                free(wide);
++            }
++        }
++        if (out) { free(raw); return out; }
++    }
++#endif
++    return raw;
++}
++
++/* Does the line start with this cue keyword? Cue keywords are case-insensitive. */
++static int cue_key(const char *p, const char *word)
++{
++    while (*word)
++        if (toupper((unsigned char)*p++) != *word++) return 0;
++    return *p == 0 || isspace((unsigned char)*p);
++}
++
++/* The name on a FILE line: "quoted", or bare up to the trailing file type. */
++static void cue_file_name(const char *p, char *out, size_t n)
++{
++    static const char *const types[] = { "BINARY", "MOTOROLA", "WAVE", "MP3", "AIFF" };
++    const char *q, *e;
++    out[0] = 0;
++    p += 4;
++    while (*p == ' ' || *p == '\t') p++;
++    if (*p == '"') {
++        q = p + 1;
++        e = strchr(q, '"');
++        if (!e) return;
++    } else {
++        const char *last;
++        q = p;
++        e = q + strlen(q);
++        while (e > q && isspace((unsigned char)e[-1])) e--;
++        last = e;
++        while (last > q && !isspace((unsigned char)last[-1])) last--;
++        for (size_t i = 0; last > q && i < sizeof(types) / sizeof(types[0]); i++)
++            if (cue_key(last, types[i])) {
++                e = last;
++                while (e > q && isspace((unsigned char)e[-1])) e--;
++                break;
++            }
++    }
++    if ((size_t)(e - q) >= n) return;
++    memcpy(out, q, (size_t)(e - q));
++    out[e - q] = 0;
++}
++
+ /* Parse a cue sheet from a file, or from `text` when it is non-NULL (the sheet
+  * generated for a .chd, whose single FILE entry is the CHD's virtual BIN). */
+ static int parse_cue(disc *d, const char *cue_path, const char *text, void *chd)
+ {
+-    FILE *f = text ? NULL : fopen(cue_path, "r");
++    char *loaded = text ? NULL : load_cue_text(cue_path);
+     char line[1024];
+     int cur_track = -1;
+     uint32_t pending_pregap = 0;
+ 
+-    if (!f && !text) { snprintf(d->err, sizeof(d->err), "cannot open cue: %s", cue_path); return -1; }
++    if (loaded) text = loaded;
++    if (!text) { snprintf(d->err, sizeof(d->err), "cannot open cue: %s", cue_path); return -1; }
+ 
+-    while (text ? mem_gets(line, sizeof(line), &text) : fgets(line, sizeof(line), f)) {
++    while (mem_gets(line, sizeof(line), &text)) {
+         char *p = line;
+         while (*p == ' ' || *p == '\t') p++;
+ 
+-        if (strncmp(p, "FILE", 4) == 0) {
++        if (cue_key(p, "FILE")) {
+             char name[512] = {0}, full[1024];
+             (void)chd;
+-            const char *q = strchr(p, '"');
+-            if (q) {
+-                const char *e = strchr(q + 1, '"');
+-                if (e && (size_t)(e - q - 1) < sizeof(name)) {
+-                    memcpy(name, q + 1, (size_t)(e - q - 1));
+-                    name[e - q - 1] = 0;
+-                }
+-            }
++            cue_file_name(p, name, sizeof(name));
+             if (!name[0]) continue;
+ #ifdef DISC_WITH_CHD
+             if (chd) {
+@@ -281,13 +385,14 @@ static int parse_cue(disc *d, const char *cue_path, const char *text, void *chd)
+             resolve_rel(cue_path, name, full, sizeof(full));
+             if (open_bin(d, full) != 0) {
+                 snprintf(d->err, sizeof(d->err), "cue references missing file: %.200s", full);
+-                fclose(f);
++                free(loaded);
+                 return -1;
+             }
+-        } else if (strncmp(p, "TRACK", 5) == 0) {
++        } else if (cue_key(p, "TRACK")) {
+             int num; char modestr[32] = {0};
+-            if (sscanf(p, "TRACK %d %31s", &num, modestr) == 2 &&
++            if (sscanf(p + 5, "%d %31s", &num, modestr) == 2 &&
+                 d->ntracks < DISC_MAX_TRACKS) {
++                for (char *m = modestr; *m; m++) *m = (char)toupper((unsigned char)*m);
+                 disc_track *t = &d->tracks[d->ntracks];
+                 memset(t, 0, sizeof(*t));
+                 t->num        = num;
+@@ -301,9 +406,9 @@ static int parse_cue(disc *d, const char *cue_path, const char *text, void *chd)
+                 cur_track = d->ntracks;
+                 d->ntracks++;
+             }
+-        } else if (strncmp(p, "PREGAP", 6) == 0) {
++        } else if (cue_key(p, "PREGAP")) {
+             int m, s, fr;
+-            if (sscanf(p, "PREGAP %d:%d:%d", &m, &s, &fr) == 3) {
++            if (sscanf(p + 6, "%d:%d:%d", &m, &s, &fr) == 3) {
+                 uint32_t g = msf_to_frames(m, s, fr);
+                 if (cur_track >= 0 && d->tracks[cur_track].start_lba == 0 &&
+                     d->tracks[cur_track].pregap == 0)
+@@ -311,15 +416,20 @@ static int parse_cue(disc *d, const char *cue_path, const char *text, void *chd)
+                 else
+                     pending_pregap = g;
+             }
+-        } else if (strncmp(p, "INDEX", 5) == 0) {
++        } else if (cue_key(p, "INDEX")) {
+             int idx, m, s, fr;
+-            if (sscanf(p, "INDEX %d %d:%d:%d", &idx, &m, &s, &fr) == 4 &&
++            if (sscanf(p + 5, "%d %d:%d:%d", &idx, &m, &s, &fr) == 4 &&
+                 idx == 1 && cur_track >= 0)
+                 d->tracks[cur_track].start_lba = msf_to_frames(m, s, fr);
+         }
+     }
+-    if (f) fclose(f);
+-    return d->ntracks ? 0 : -1;
++    free(loaded);
++    if (!d->ntracks || !d->nfiles) {
++        snprintf(d->err, sizeof(d->err), "no %s in cue: %.200s",
++                 d->ntracks ? "usable FILE line" : "TRACK lines", cue_path);
++        return -1;
++    }
++    return 0;
+ }
+ 
+ /* Sum of pregaps declared before (and including) the track containing lba. */
+@@ -387,7 +497,7 @@ int disc_open(disc *d, const char *path)
+     size_t n = strlen(path);
+     memset(d, 0, sizeof(*d));
+ 
+-    if (n > 4 && (strcmp(path + n - 4, ".cue") == 0 || strcmp(path + n - 4, ".CUE") == 0)) {
++    if (n > 4 && path[n - 4] == '.' && cue_key(path + n - 3, "CUE")) {
+         if (parse_cue(d, path, NULL, NULL) != 0) return -1;
+     } else if (path_is_chd(path)) {
+ #ifdef DISC_WITH_CHD
+diff --git a/tests/disc_cue.c b/tests/disc_cue.c
+new file mode 100644
+index 0000000..c9ddfba
+--- /dev/null
++++ b/tests/disc_cue.c
+@@ -0,0 +1,67 @@
++/* Cue sheets as people actually have them: every spelling below must open and
++ * give the same layout. Usage: disc_cue <scratch dir (ASCII)> */
++#include "../recompiler/src/disc.c"
++
++static int checks, failures;
++
++static void put(const wchar_t *path, const void *data, size_t n)
++{
++    FILE *f = _wfopen(path, L"wb");
++    if (!f || fwrite(data, 1, n, f) != n) { fprintf(stderr, "cannot write test file\n"); exit(2); }
++    fclose(f);
++}
++
++static void expect(const wchar_t *dir, const wchar_t *cue, const wchar_t *bin,
++                   const void *text, size_t n, const char *what)
++{
++    static uint8_t image[2352 * 310];
++    wchar_t w[1024];
++    char utf8[2048];
++    uint8_t sector[2048];
++    static disc d;
++    int ok;
++    for (int i = 0; i < 4; i++) {
++        memcpy(image + 2352 * i, SYNC12, 12);
++        image[2352 * i + 15] = 1;
++        memcpy(image + 2352 * i + 16, "SEGA SEGASATURN ", 16);
++    }
++    swprintf(w, 1024, L"%ls\\%ls", dir, bin); put(w, image, sizeof image);
++    swprintf(w, 1024, L"%ls\\%ls", dir, cue); put(w, text, n);
++    WideCharToMultiByte(CP_UTF8, 0, w, -1, utf8, sizeof utf8, NULL, NULL);
++    ok = disc_open(&d, utf8) == 0 && d.ntracks == 2 && d.nfiles == 1 &&
++         d.tracks[0].mode == TRACK_MODE1 && d.tracks[1].mode == TRACK_AUDIO &&
++         d.tracks[1].start_lba == 154 &&
++         disc_read_sector(&d, 0, sector, NULL) == 0 && !memcmp(sector, "SEGA SEGASATURN", 15);
++    checks++;
++    if (!ok) { failures++; printf("FAIL %s (%s)\n", what, d.err); }
++    disc_close(&d);
++}
++
++#define REST "  TRACK 01 MODE1/2352\r\n    INDEX 01 00:00:00\r\n  TRACK 02 AUDIO\r\n    INDEX 00 00:00:04\r\n    INDEX 01 00:02:04\r\n"
++#define S(x) x, sizeof(x) - 1
++
++int main(int argc, char **argv)
++{
++    wchar_t dir[512], jp[600];
++    if (argc != 2) return 2;
++    MultiByteToWideChar(CP_ACP, 0, argv[1], -1, dir, 512);
++    swprintf(jp, 600, L"%ls\\\x30d0\x30ed\x30c3\x30af", dir);
++    CreateDirectoryW(dir, NULL); CreateDirectoryW(jp, NULL);
++
++    expect(dir, L"a.cue", L"a.bin", S("FILE \"a.bin\" BINARY\r\n" REST), "quoted");
++    expect(dir, L"b.cue", L"b.bin", S("FILE b.bin BINARY\r\n" REST), "unquoted");
++    expect(dir, L"c.cue", L"c d.bin", S("FILE c d.bin BINARY\r\n" REST), "unquoted with a space");
++    expect(dir, L"e.cue", L"e.bin", S("\xEF\xBB\xBF" "FILE \"e.bin\" BINARY\r\n" REST), "UTF-8 byte-order mark");
++    expect(dir, L"f.cue", L"f.bin", S("file \"f.bin\" binary\r\n track 01 mode1/2352\r\n index 01 00:00:00\r\n track 02 audio\r\n index 01 00:02:04\r\n"), "lower case");
++    expect(dir, L"g.Cue", L"g.bin", S("FILE \"g.bin\" BINARY\r\n" REST), ".Cue extension");
++    expect(dir, L"h \x30d0.cue", L"h \x30d0.bin", S("FILE \"h \xE3\x83\x90.bin\" BINARY\r\n" REST), "Japanese file name");
++    expect(jp, L"i.cue", L"i.bin", S("FILE \"i.bin\" BINARY\r\n" REST), "Japanese folder");
++    {
++        static const wchar_t t[] = L"\xFEFF" L"FILE \"j \x30d0.bin\" BINARY\r\n  TRACK 01 MODE1/2352\r\n    INDEX 01 00:00:00\r\n  TRACK 02 AUDIO\r\n    INDEX 01 00:02:04\r\n";
++        expect(dir, L"j.cue", L"j \x30d0.bin", t, sizeof t - sizeof t[0], "UTF-16");
++    }
++    if (GetACP() == 1252)
++        expect(dir, L"k.cue", L"k \x00e9.bin", S("FILE \"k \xE9.bin\" BINARY\r\n" REST), "ANSI file name");
++    printf("%d checks, %d failures\n", checks, failures);
++    return failures != 0;
++}

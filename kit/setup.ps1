@@ -100,14 +100,25 @@ if ($Bios) {
 Write-Host "BIOS: $biosDst"
 
 
+# Cue sheets come as UTF-8 (with or without a byte-order mark), UTF-16 or the ANSI code page.
+# PowerShell 5.1's Get-Content takes unmarked UTF-8 for ANSI, which garbles names like a Japanese one.
+function Read-CueText([string]$path) {
+    $b = [IO.File]::ReadAllBytes($path)
+    if ($b.Length -ge 2 -and $b[0] -eq 0xFF -and $b[1] -eq 0xFE) { return [Text.Encoding]::Unicode.GetString($b, 2, $b.Length - 2) }
+    if ($b.Length -ge 2 -and $b[0] -eq 0xFE -and $b[1] -eq 0xFF) { return [Text.Encoding]::BigEndianUnicode.GetString($b, 2, $b.Length - 2) }
+    try { return (New-Object Text.UTF8Encoding($false, $true)).GetString($b).TrimStart([char]0xFEFF) }
+    catch { return [Text.Encoding]::Default.GetString($b) }
+}
+
 function Test-BaroqueCue([string]$cue) {
     $cue = (Resolve-Path -LiteralPath $cue -ErrorAction Stop).Path
     $dir = [System.IO.Path]::GetDirectoryName($cue)
 
     # Parse FILE entries without relying on Select-String's MatchInfo objects.
+    $text = Read-CueText $cue
     $files = @(
-        foreach ($line in Get-Content -LiteralPath $cue) {
-            if ($line -match '^\s*FILE\s+(?:"([^"]+)"|(\S+))\s+(?:BINARY|MOTOROLA)\s*$') {
+        foreach ($line in $text -split '\r?\n') {
+            if ($line -match '^\s*FILE\s+(?:"([^"]+)"|(\S.*?))\s+(?:BINARY|MOTOROLA)\s*$') {
                 if ($Matches[1]) {
                     $Matches[1]
                 } else {
@@ -131,7 +142,7 @@ function Test-BaroqueCue([string]$cue) {
 
     $first = Join-Path -Path $dir -ChildPath $files[0]
 
-    $raw = (Get-Content -LiteralPath $cue -Raw) -match 'MODE1/2352|MODE2/2352'
+    $raw = $text -match 'MODE1/2352|MODE2/2352'
 
     $fs = [IO.File]::OpenRead($first)
 
