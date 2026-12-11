@@ -175,7 +175,7 @@ done.
 ## What this kit changes in SaturnRecomp
 
 All of these are general fixes and features, not Baroque-specific hacks. They
-are in `kit\patches` and were offered back to the author in
+are in `kit\patches`. Those from before v0.1.12 were offered back to the author in
 [sonsegajp/SaturnRecomp#1](https://github.com/sonsegajp/SaturnRecomp/issues/1).
 
 - **CD block `GetSectorInfo` (0x54) was missing.** Baroque re-read its sound
@@ -210,6 +210,13 @@ are in `kit\patches` and were offered back to the author in
   `.chd` through [libchdr](https://github.com/rtissera/libchdr) (BSD-3-Clause, pinned in
   `kit\libchdr.sha256`) as if it were one BIN, so `.cue`/`.bin` and `.iso` behave exactly as
   before. Only raw 2352-byte CD images are supported, which is what Saturn CHDs are.
+- **More kinds of `.cue` sheet** (`0009-cue-sheet-compat.patch`). Unquoted file names, lowercase
+  keywords, UTF-8 with a byte-order mark, UTF-16, and file or folder names outside the PC's own
+  language (Japanese, say) used to fail in setup, or pass setup and then not open in the game.
+- **Interpolation on Intel Arc cards** (`0010-gpu-local-buffers.patch`). The picture buffers now
+  go in the graphics card's own memory when the CPU can reach it. On an Arc Pro B50 at 120 Hz that
+  took the game from about 31 fps with constant sound dropouts to 59. An RTX 4060 was already fine
+  and did not change.
 - **Action Replay code support** (`cheats.txt`).
 - Two small diagnostics improvements.
 
@@ -278,6 +285,8 @@ will ask for it again after an update.
   every `.bin` a `.cue` lists next to it.
 - **"That CHD is not a Sega Saturn disc image":** the `.chd` is not a raw Saturn CD
   (a DVD or PS2 image, say). Use a CD `.chd` or the `.cue`.
+- **Setup works but the game closes straight away:** before v0.1.12 some `.cue` sheets did this (see
+  [#14](https://github.com/goodshepherd23/Baroque-SaturnRecomp/issues/14)). Update, then run `Baroque.exe --setup`.
 - **The game stopped with an error:** see `game\runtime.log` in the data folder.
 - **Slowdown:** lower the internal resolution in F1 (3x is smooth on Intel Iris Xe), close other heavy programs, and on a laptop, plug in.
 
