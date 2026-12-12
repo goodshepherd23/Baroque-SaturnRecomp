@@ -1,2 +1,5 @@
 *.patch -text
 kit/libchdr.sha256 text eol=lf
+*.sh text eol=lf
+*.py text eol=lf
+*.gcda binary

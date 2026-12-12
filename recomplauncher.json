@@ -18,7 +18,7 @@
     }
   ],
   "prepare": {
-    "program": ["prepare-baroque.cmd"],
+    "program": ["prepare-baroque.cmd", "prepare-linux.sh"],
     "args": ["-Disc", "{input:disc}", "-Bios", "{input:bios}", "-Install", "{install}", "-Local", "{local}"],
     "label": "Checking your disc and BIOS, then building the runtime (needs internet, about 10 minutes the first time)",
     "timeout": 3600
@@ -31,6 +31,7 @@
       "id": "main",
       "format": "ini",
       "file": [
+        {"path": "{data}/settings.ini", "if": "{install}/kit/setup_linux.py"},
         {"path": "{install}/settings.ini", "if": "{install}/portable.txt"},
         {"path": "{local}/Baroque-SaturnRecomp/settings.ini"}
       ]

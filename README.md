@@ -61,15 +61,28 @@ runtime, run `Baroque.exe --rebuild`.
 Setup skips the disc question when it finds a `.cue` or `.chd` in a `disc` folder
 (next to `Baroque.exe` or in the data folder) or right next to `Baroque.exe`.
 
-**Linux (Wine or Proton):** setup needs Windows PowerShell, which Wine does not
-provide, so run the first setup on Windows in portable mode (see below) with the
-disc in the app folder's `disc` folder. Setup then records the disc path relative
-to the game, so the whole folder can be copied to Linux and started there with
-`wine Baroque.exe` or Proton. If `game.toml` still holds a path that does not
-exist there (from an older kit, or a disc outside the folder), `Baroque.exe`
-looks for a `.cue`/`.chd` in a `disc` folder or right beside itself and points
-`game.toml` at it (since v0.1.10, noted in `launcher.log`). This is not tested
-under Wine by the author.
+**Linux (Proton or Wine):** since v0.1.13 there is a Linux download,
+`Baroque-SaturnRecomp-v<version>-linux-x64.tar.gz`. Its setup builds the same game
+runtime on your PC without PowerShell or Windows. It needs an x86-64 PC, a distro
+from 2022 or newer (glibc 2.34), Python 3.8 or newer, and about 1.5 GB of space. It
+needs no root and installs no packages.
+
+- **RecompLauncher:** install the Linux build and run its setup. If you already have the
+  Windows build, updates keep you on it: use **Change Build…** in the game's settings
+  and pick the Linux one. `Baroque.exe` then runs through Proton.
+- **By hand:** unpack it, then run
+
+  ```
+  ./prepare-linux.sh --disc /path/to/Baroque.cue --bios /path/to/saturn-bios.bin
+  wine Baroque.exe
+  ```
+
+  Everything stays in that folder. Add `--rebuild` to build the runtime again.
+
+The Windows download cannot set itself up on Linux: Wine and Proton only have a
+placeholder for PowerShell that does nothing. A folder already set up on Windows in
+portable mode (see below), with the disc in its `disc` folder, can be copied over and
+started. The author tests the Linux setup on Ubuntu with Wine, not with Proton.
 
 ## Controls
 
@@ -259,6 +272,12 @@ Data folder (%LOCALAPPDATA%\Baroque-SaturnRecomp)
   power-restore.txt    only while a power-mode restore is pending
 ```
 
+On Linux the data folder is `recompdata` inside RecompLauncher's game folder, except
+your saves: those are in the Proton prefix, at
+`AppData/Local/Baroque-SaturnRecomp/game/backup.bin`, so RecompLauncher can carry them
+between a Windows PC and a Linux one. When you run `prepare-linux.sh` by hand, everything
+is in the app folder.
+
 **Backing up:** copy `game\backup.bin` from the data folder. To restore, quit
 the game and put it back in the same place.
 
@@ -294,7 +313,8 @@ will ask for it again after an update.
 
 `recomplauncher.json` and `prepare-baroque.cmd` let RecompLauncher ask for the disc (`.cue`,
 `.chd` or `.iso`) and the BIOS on its setup screen, run setup without windows, and start
-the game. They call the same `kit\setup.ps1` as `Baroque.exe`.
+the game. They call the same `kit\setup.ps1` as `Baroque.exe`. The Linux download has
+`prepare-linux.sh` and `kit/setup_linux.py` instead.
 
 The launcher's game page also shows the options from `settings.ini`: window mode, internal
 resolution (1x to 8x), texture filtering, FXAA, model smoothing, widescreen, frame interpolation,
