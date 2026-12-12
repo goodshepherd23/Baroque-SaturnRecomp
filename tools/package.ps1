@@ -1,5 +1,5 @@
-# Builds Baroque.exe and the release zip: dist\Baroque-SaturnRecomp-v<version>-windows-x64.zip
-# Needs a MinGW-w64 gcc (MSYS2 mingw64). Usage: powershell -File tools\package.ps1 [-Gcc C:\msys64\mingw64\bin\gcc.exe]
+# Builds Baroque.exe and the release files: dist\Baroque-SaturnRecomp-v<version>-windows-x64.zip and -linux-x64.tar.gz
+# Needs Python 3 and a MinGW-w64 gcc (MSYS2 mingw64). Usage: powershell -File tools\package.ps1 [-Gcc C:\msys64\mingw64\bin\gcc.exe]
 param([string]$Gcc = 'C:\msys64\mingw64\bin\gcc.exe')
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
@@ -16,10 +16,18 @@ $env:PATH = (Split-Path -Parent $Gcc) + ';' + $env:PATH
 if ($LASTEXITCODE -ne 0) { throw 'launcher build failed' }
 
 Copy-Item -LiteralPath "$repo\kit" -Destination "$stage\kit" -Recurse
-Remove-Item -LiteralPath "$stage\kit\setup.log" -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath "$stage\kit\setup.log", "$stage\kit\setup_linux.py", "$stage\kit\pgo-linux", "$stage\kit\__pycache__" -Recurse -ErrorAction SilentlyContinue
 Copy-Item -LiteralPath "$repo\README.md", "$repo\LICENSE" -Destination $stage
 Copy-Item -LiteralPath "$repo\recomplauncher.json", "$repo\prepare-baroque.cmd" -Destination $stage
 
 if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip }
 Compress-Archive -Path "$stage\*" -DestinationPath $zip
+
+# The Linux package: the same Baroque.exe, patches and settings, with its own setup in place of the Windows one.
+$tar = "$repo\dist\Baroque-SaturnRecomp-v$version-linux-x64.tar.gz"
+Remove-Item -LiteralPath "$stage\prepare-baroque.cmd", "$stage\kit\prepare.ps1", "$stage\kit\setup.ps1", "$stage\kit\pgo" -Recurse
+Copy-Item -LiteralPath "$repo\prepare-linux.sh" -Destination $stage
+Copy-Item -LiteralPath "$repo\kit\setup_linux.py", "$repo\kit\pgo-linux" -Destination "$stage\kit" -Recurse
+python -I "$repo\tools\package_linux.py" $stage $tar
+if ($LASTEXITCODE -ne 0) { throw 'the Linux package failed' }
 Get-Item -LiteralPath $zip | Select-Object Name, Length

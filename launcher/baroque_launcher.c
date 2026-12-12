@@ -4,6 +4,10 @@
  * %LOCALAPPDATA%\Baroque-SaturnRecomp, outside the app folder, so a launcher
  * update that replaces the app folder cannot wipe them. A file named
  * portable.txt beside Baroque.exe keeps everything in the app folder instead.
+ * On Linux, RecompLauncher's setup (prepare-linux.sh) puts it in the folder
+ * named by RECOMPLAUNCHER_DATA, which is used once that setup has run there.
+ * Only the saves stay in %LOCALAPPDATA% (the Proton prefix's), so that one
+ * place holds them on both systems and RecompLauncher can carry them across.
  *
  * 0. Moves what v0.1.1 and older kept in the app folder to the data folder,
  *    never replacing anything already there.
@@ -66,8 +70,12 @@ static void note(const wchar_t *msg) {   /* appends to launcher.log in the data 
 static void fail(const wchar_t *msg) { note(msg); if (!quiet) MessageBoxW(NULL, msg, L"Baroque", MB_ICONERROR); }
 
 /* ---------------------------------------------------------- data folder */
+static int linux_data;   /* data is RecompLauncher's folder */
+
 static void find_data(void) {
     wchar_t p[PATHMAX], local[PATHMAX];
+    DWORD d = GetEnvironmentVariableW(L"RECOMPLAUNCHER_DATA", data, PATHMAX);
+    if (d && d < PATHMAX && exists(L"game\\game.toml")) { linux_data = 1; return; }
     swprintf(p, PATHMAX, L"%ls\\portable.txt", root);
     DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", local, PATHMAX);
     if (is_file(p) || !n || n >= PATHMAX) { wcscpy(data, root); return; }
@@ -109,6 +117,24 @@ static int runtime_current(void) {
     int ok = fwscanf(f, L"%63ls", v) == 1 && !wcscmp(v, RUNTIME_VERSION);
     fclose(f);
     return ok && exists(L"runtime\\saturnwin.exe");
+}
+
+/* Wine and Proton ship a powershell.exe that does nothing and returns 0, which
+ * looks like a finished setup. Ask for a particular exit code to tell it from
+ * the real one. Called before setup changes or deletes anything. */
+static int powershell_works(void) {
+    wchar_t cmd[] = L"powershell.exe -NoProfile -NonInteractive -Command \"exit 42\"";
+    STARTUPINFOW si = {0}; PROCESS_INFORMATION pi = {0}; si.cb = sizeof si;
+    DWORD code = 0;
+    if (CreateProcessW(NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, root, &si, &pi)) {
+        WaitForSingleObject(pi.hProcess, INFINITE);
+        GetExitCodeProcess(pi.hProcess, &code); CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+    }
+    if (code == 42) return 1;
+    fail(L"Setup needs Windows PowerShell, which is missing or does not work here.\n\n"
+         L"On Linux, use the Linux download and run its setup: prepare-linux.sh, or "
+         L"Set Up in RecompLauncher. The steps are in README.md, under Linux.");
+    return 0;
 }
 
 static int run_setup(const wchar_t *extra) {
@@ -323,6 +349,17 @@ static int play(void) {
     }
     SetEnvironmentVariableW(L"SATURN_SETTINGS_FILE", settings);
     SetEnvironmentVariableW(L"SATURN_SMPCFILE", L"console.bin");
+    {
+        wchar_t local[PATHMAX], save[PATHMAX], old[PATHMAX];
+        DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", local, PATHMAX);
+        if (linux_data && n && n < PATHMAX) {
+            swprintf(save, PATHMAX, L"%ls\\Baroque-SaturnRecomp", local); CreateDirectoryW(save, NULL);
+            wcscat(save, L"\\game"); CreateDirectoryW(save, NULL);
+            wcscat(save, L"\\backup.bin"); path(old, L"game\\backup.bin");
+            if (is_file(old)) MoveFileExW(old, save, MOVEFILE_COPY_ALLOWED);   /* never over a save */
+            SetEnvironmentVariableW(L"SATURN_BUPFILE", save);
+        }
+    }
     /* A deeper sound lead than the runtime's 1024 frames rides out the boot
      * logo's slow fields without crackling, for ~23 ms more audio latency. */
     {
@@ -383,15 +420,17 @@ int WINAPI wWinMain(HINSTANCE a, HINSTANCE b, PWSTR args, int show) {
     migrate();
     restore_power();   /* repair anything a killed launcher left behind */
 
-    if (wcsstr(args, L"--rebuild")) { if (!run_setup(L"-Rebuild")) return 1; }
-    else if (wcsstr(args, L"--setup")) {
+    int rebuild = wcsstr(args, L"--rebuild") != NULL, setup = wcsstr(args, L"--setup") != NULL;
+    int needed = !runtime_current() || !exists(L"bios\\saturn.bin") || !exists(L"game\\game.toml");
+    if ((rebuild || setup || needed) && !powershell_works()) return 1;
+
+    if (rebuild) { if (!run_setup(L"-Rebuild")) return 1; }
+    else if (setup) {
         wchar_t p[PATHMAX]; path(p, L"game\\game.toml"); DeleteFileW(p);
         path(p, L"bios\\saturn.bin"); DeleteFileW(p);
         if (!run_setup(L"")) return 1;
     }
-    else if (!runtime_current() || !exists(L"bios\\saturn.bin") || !exists(L"game\\game.toml")) {
-        if (!run_setup(L"")) return 1;
-    }
+    else if (needed) { if (!run_setup(L"")) return 1; }
     fix_disc();
     return play();
 }
