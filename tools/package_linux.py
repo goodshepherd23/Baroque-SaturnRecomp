@@ -1,4 +1,4 @@
-"""Makes the Linux package from the Windows one's files: the same kit and Baroque.exe (Proton runs it), plus
+"""Makes the Linux package from the Windows one's files: the kit and Baroque.exe (Proton runs it), plus
 prepare-linux.sh, with the run permission a zip made on Windows cannot carry. Run by package.ps1.
 Usage: python tools/package_linux.py <stage folder> <output .tar.gz>"""
 import gzip

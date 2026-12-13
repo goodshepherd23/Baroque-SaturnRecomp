@@ -77,7 +77,8 @@ needs no root and installs no packages.
   wine Baroque.exe
   ```
 
-  Everything stays in that folder. Add `--rebuild` to build the runtime again.
+  Everything stays in that folder. To update, unpack the new version over it and run
+  `prepare-linux.sh` again. Add `--rebuild` to build the runtime again at any time.
 
 The Windows download cannot set itself up on Linux: Wine and Proton only have a
 placeholder for PowerShell that does nothing. A folder already set up on Windows in
@@ -298,6 +299,9 @@ will ask for it again after an update.
 
 ## Troubleshooting
 
+- **Linux: the game closes with exit code 5 when you change any setting:** v0.1.13's Linux
+  setup built the runtime in a way that crashed there. Update to v0.1.14 or newer and run
+  setup again; it rebuilds the runtime once. Windows was not affected.
 - **Setup failed:** `setup.log` in the data folder has the details. Run
   `Baroque.exe` again to retry; finished steps are skipped.
 - **"Not Baroque (T-33901G)":** choose the `.cue` (or `.chd`) of the Japanese disc, and keep
