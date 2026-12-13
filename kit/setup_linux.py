@@ -436,8 +436,10 @@ class Build:
             f.write('LIBRARY vulkan-1.dll\nEXPORTS\n' + '\n'.join(names) + '\n')
         self.run([prefix + 'dlltool', '-d', obj + '/vulkan-1.def', '-l', obj + '/libvulkan-1.a'], 'Making the Vulkan library')
 
-        # The same sources and flags as tools/build_runtime.ps1.
-        flags = ['-O3', '-march=native', '-mtune=native', '-std=c11', '-flto',
+        # The same sources and flags as tools/build_runtime.ps1, plus one. This GCC (15.2) can place 32-byte AVX
+        # values on Windows' 16-byte aligned stack and then use instructions that crash there: changing any
+        # setting in the game did (issue #16). This makes the assembler write the unaligned forms instead.
+        flags = ['-O3', '-march=native', '-mtune=native', '-std=c11', '-flto', '-Wa,-muse-unaligned-vector-move',
                  '-Irunner/include', '-Irecompiler/include', '-Iexternal/sh2-recomp-core/common',
                  '-DDISC_WITH_CHD', '-DCHDR_SYSTEM_ZLIB', '-DCHDR_SYSTEM_ZSTD', '-DWANT_RAW_DATA_SECTOR=1',
                  '-DWANT_SUBCODE=1', '-DVERIFY_BLOCK_CRC=1', '-Iexternal/libchdr/include',
