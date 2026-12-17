@@ -36,7 +36,7 @@ launcher, and settings that make it pleasant to play on a laptop.
   (tested: v1.0.1) both identify as T-33901G.
 - **A Sega Saturn BIOS** dumped from your own console (512 KB). A Japanese BIOS is
   recommended for this Japanese disc. The kit author used JP v1.01.
-- About **1.5 GB** of free space and an internet connection for the first launch.
+- About **2 GB** of free space and an internet connection for the first launch.
 
 ## Install
 
@@ -53,7 +53,10 @@ On first launch a setup window opens:
 3. It downloads SaturnRecomp at a fixed commit (`26c9715`), applies this kit's
    patches, and builds the runtime. That takes about 5 to 10 minutes. It also
    fetches libchdr (about 1 MB, checked file by file) so a `.chd` can be read directly.
-4. The game starts. Later launches start straight away.
+4. It makes the cleaned-up movies (see below): it installs ffmpeg into the build
+   tools and converts the disc's 13 movies, a couple of minutes. If this fails the
+   game still starts and shows its own movies.
+5. The game starts. Later launches start straight away.
 
 To choose a different disc or BIOS, run `Baroque.exe --setup`. To rebuild the
 runtime, run `Baroque.exe --rebuild`.
@@ -151,6 +154,20 @@ Baroque has a built-in anamorphic widescreen mode for 16:9 TVs. To use it:
 The dungeon then shows a wider view at correct proportions. Menus and movies
 look stretched in this mode, exactly as they did on a widescreen TV.
 
+## Cleaned-up movies
+
+Baroque's movies are Cinepak at 352x224, which shows blocks and banding. Setup
+decodes each movie from your disc with ffmpeg, smooths the blocks and banding,
+doubles the size and keeps the result as MPEG-1 (704x448, about 200 MB in
+`movies\` in the data folder). While a movie plays, the runtime recognises the
+frame the game is showing and draws the cleaned copy of that same frame instead,
+so timing, sound and the burned-in subtitles stay the game's own.
+
+To see the original movies, set **Movies** to **Original** in RecompLauncher, or
+`Movies=0` under `[Video]` in `settings.ini`. Movies are made from a `.cue` or
+`.iso` image; with a `.chd` the game shows its own. On Linux the step uses your
+system's `ffmpeg` if it is installed and is skipped otherwise.
+
 ## Audio buffer
 
 `Baroque.exe` keeps 2048 frames (about 46 ms) of sound queued, twice
@@ -231,6 +248,10 @@ are in `kit\patches`. Those from before v0.1.12 were offered back to the author 
   go in the graphics card's own memory when the CPU can reach it. On an Arc Pro B50 at 120 Hz that
   took the game from about 31 fps with constant sound dropouts to 59. An RTX 4060 was already fine
   and did not change.
+- **Cleaned-up movies** (`0011-cleaned-movies.patch`, `kit\movies.py`). See
+  [Cleaned-up movies](#cleaned-up-movies). The runtime decodes them with
+  [pl_mpeg](https://github.com/phoboslab/pl_mpeg) (MIT, one header, fetched at a fixed
+  commit and checked by SHA-256); [FFmpeg](https://ffmpeg.org) makes them at setup.
 - **Action Replay code support** (`cheats.txt`).
 - Two small diagnostics improvements.
 
@@ -266,6 +287,7 @@ Data folder (%LOCALAPPDATA%\Baroque-SaturnRecomp)
   settings.ini         runtime settings (F1 menu)
   bios\saturn.bin      a copy of your BIOS
   runtime\             the built runtime
+  movies\              cleaned-up movies, about 200 MB (made again by setup if deleted)
   tools\, build\       build tools and SaturnRecomp source, about 1 GB (can be
                        deleted; they are downloaded again if a rebuild is needed)
   setup.log            log of the last setup

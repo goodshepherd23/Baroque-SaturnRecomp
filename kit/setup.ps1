@@ -30,6 +30,11 @@ $SaturnZip    = "https://codeload.github.com/sonsegajp/SaturnRecomp/zip/$SaturnC
 $MsysUrl      = 'https://github.com/msys2/msys2-installer/releases/download/2026-09-27/msys2-base-x86_64-20260927.sfx.exe'
 $MsysSha256   = 'ad336cccfda47758b5e15cda993fbba421115cb0b126697daef1ee4dfe37209f'
 $Packages     = 'mingw-w64-x86_64-gcc mingw-w64-x86_64-SDL2 mingw-w64-x86_64-vulkan-headers mingw-w64-x86_64-vulkan-loader mingw-w64-x86_64-shaderc patch'
+# pl_mpeg (MIT, one header) decodes the cleaned-up movies inside the runtime.
+$PlMpegCommit = 'c871f2be022ece7ef4f64230b4fb8e1fb9eb6023'
+$PlMpegSha256 = '3a8cb30c83c2a1147719c30fe0c8b93da2987aa43140077c575b39aaa75fc2c9'
+# ffmpeg (and Python to drive it) make the cleaned-up movies from your disc at setup; not part of the runtime.
+$MoviePackages = 'mingw-w64-x86_64-ffmpeg mingw-w64-x86_64-python'
 
 $kit     = "$Root\kit"
 $tools   = "$Data\tools"
@@ -179,6 +184,47 @@ function Test-ChdIsBaroque([string]$exe) {
     Write-Host 'The CHD is Baroque (T-33901G).'
 }
 
+# Cleaned-up movies (optional): ffmpeg decodes every movie on the disc and keeps a cleaned, upscaled MPEG-1
+# copy in movies\. The runtime shows it in place of the game's own decode (setting "Movies"). Nothing here
+# can stop the game: a movie that is not made is shown as on the disc.
+function Read-Marker([string]$p) { if (Test-Path -LiteralPath $p) { "$(Get-Content -LiteralPath $p -Raw -Encoding UTF8)".Trim() } else { '' } }
+function Invoke-Movies {
+    try {
+        $movies = "$Data\movies"
+        $marker = "$movies\.made"
+        $want = (Get-FileHash -LiteralPath "$kit\movies.py" -Algorithm SHA256).Hash + ' ' + $discFull
+        if ((Read-Marker $marker) -eq $want) { Step 'The cleaned-up movies are already made.'; return }
+        if ($isChd) {
+            Write-Host 'Cleaned-up movies are made from a .cue or .iso disc image; with a .chd the game shows its own movies.' -ForegroundColor Yellow
+            return
+        }
+        if (-not (Test-Path -LiteralPath $bash)) { Write-Host 'No build tools here; the game shows its own movies.' -ForegroundColor Yellow; return }
+        Step 'Cleaning up the movies (MPEG-1, a couple of minutes the first time, about 200 MB)'
+        $ffmpeg = "$mingw\ffmpeg.exe"; $python = "$mingw\python.exe"
+        $ffMarker = "$tools\.packages-movies"
+        if (-not (Test-Path -LiteralPath $ffmpeg) -or -not (Test-Path -LiteralPath $python) -or (Read-Marker $ffMarker) -ne $MoviePackages) {
+            Write-Host 'Installing ffmpeg into the build tools...'
+            Native { & $bash -lc "pacman -S --needed --noconfirm $MoviePackages" 2>&1 | Select-Object -Last 3 | ForEach-Object { "$_" } }
+            if (-not (Test-Path -LiteralPath $ffmpeg) -or -not (Test-Path -LiteralPath $python)) {
+                # The package list from the first install can be too old to download from: update, then retry.
+                Native { & $bash -lc 'pacman -Syu --noconfirm' 2>&1 | Out-Null }
+                Native { & $bash -lc 'pacman -Syu --noconfirm' 2>&1 | Out-Null }
+                Native { & $bash -lc "pacman -S --needed --noconfirm $MoviePackages" 2>&1 | Select-Object -Last 3 | ForEach-Object { "$_" } }
+            }
+            if ((Test-Path -LiteralPath $ffmpeg) -and (Test-Path -LiteralPath $python)) { Set-Content -LiteralPath $ffMarker -Value $MoviePackages -Encoding UTF8 }
+        }
+        if (-not (Test-Path -LiteralPath $ffmpeg) -or -not (Test-Path -LiteralPath $python)) {
+            Write-Host 'ffmpeg could not be installed; the game shows its own movies. Run setup again to retry.' -ForegroundColor Yellow; return
+        }
+        $env:PATH = "$mingw;$env:PATH"
+        Native { & $python -I -X utf8 "$kit\movies.py" --out $movies --ext CAK --ffmpeg $ffmpeg --disc $discFull 2>&1 | ForEach-Object { "$_" } }
+        if ($LASTEXITCODE -eq 0) { Set-Content -LiteralPath $marker -Value $want -Encoding UTF8 }
+        else { Write-Host 'Some movies could not be cleaned up; those show as the original. Setup tries again next time.' -ForegroundColor Yellow }
+    } catch {
+        Write-Host "The movies could not be cleaned up ($($_.Exception.Message)); the game shows its own." -ForegroundColor Yellow
+    }
+}
+
 Step 'Your Baroque disc'
 $toml = "$game\game.toml"
 if (-not $Disc -and (Test-Path -LiteralPath $toml)) {
@@ -226,6 +272,7 @@ if (-not $Rebuild -and (Test-Path -LiteralPath "$runtime\saturnwin.exe") -and (T
     if ($isChd -and (Test-Path -LiteralPath "$runtime\chdcheck.exe")) { Test-ChdIsBaroque "$runtime\chdcheck.exe" }
     Step 'The runtime is already built for this version.'
     Install-RuntimeDlls
+    Invoke-Movies
     Stop-Transcript | Out-Null; exit 0
 }
 
@@ -308,6 +355,19 @@ if (-not (Test-Libchdr)) {
 New-Item -ItemType Directory -Force -Path "$src\external" | Out-Null
 Copy-Item -LiteralPath $chdr -Destination "$src\external\libchdr" -Recurse -Force
 
+# ---------------------------------------------------------------- pl_mpeg (cleaned-up movies)
+Step 'pl_mpeg'
+$plm = "$tools\pl_mpeg\pl_mpeg.h"
+if (-not (Test-Path -LiteralPath $plm) -or (Get-FileHash -LiteralPath $plm -Algorithm SHA256).Hash.ToLowerInvariant() -ne $PlMpegSha256) {
+    Write-Host "Downloading pl_mpeg $($PlMpegCommit.Substring(0, 7))..."
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $plm) | Out-Null
+    Invoke-WebRequest "https://raw.githubusercontent.com/phoboslab/pl_mpeg/$PlMpegCommit/pl_mpeg.h" -OutFile "$plm.part" -UseBasicParsing
+    if ((Get-FileHash -LiteralPath "$plm.part" -Algorithm SHA256).Hash.ToLowerInvariant() -ne $PlMpegSha256) { Remove-Item -LiteralPath "$plm.part"; Fail 'pl_mpeg failed its checksum.' }
+    Move-Item -LiteralPath "$plm.part" -Destination $plm -Force
+}
+New-Item -ItemType Directory -Force -Path "$src\external\pl_mpeg" | Out-Null
+Copy-Item -LiteralPath $plm -Destination "$src\external\pl_mpeg\pl_mpeg.h" -Force
+
 # The CHD checker: libchdr plus the runtime's CHD reader, a few seconds to build.
 $env:PATH = "$mingw;$env:PATH"   # gcc needs the DLLs next to it
 $chk = "$build\chdcheck.exe"
@@ -351,6 +411,7 @@ Copy-Item -LiteralPath $chk -Destination $runtime -Force
 Copy-Item -Path "$src\runner\shaders\*.spv" -Destination "$runtime\shaders" -Force
 Install-RuntimeDlls
 Set-Content -LiteralPath $stamp -Value $KitVersion
+Invoke-Movies
 Write-Host ''
 Write-Host 'Setup complete. Starting Baroque...' -ForegroundColor Green
 Stop-Transcript | Out-Null
