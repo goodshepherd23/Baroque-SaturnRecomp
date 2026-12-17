@@ -39,6 +39,9 @@ except ImportError:   # some self-built Pythons
 SATURN_COMMIT = '26c9715e5493054b8a205aa31d73d8f125fdd8f5'
 SATURN_URL = 'https://codeload.github.com/sonsegajp/SaturnRecomp/zip/' + SATURN_COMMIT
 CHDR_URL = 'https://codeload.github.com/rtissera/libchdr/zip/'
+# pl_mpeg (MIT, one header) decodes the cleaned-up movies inside the runtime.
+PLMPEG_URL = 'https://raw.githubusercontent.com/phoboslab/pl_mpeg/c871f2be022ece7ef4f64230b4fb8e1fb9eb6023/pl_mpeg.h'
+PLMPEG_SHA256 = '3a8cb30c83c2a1147719c30fe0c8b93da2987aa43140077c575b39aaa75fc2c9'
 
 # name: (url, sha256, the folder inside the archive)
 DOWNLOADS = {
@@ -411,6 +414,14 @@ class Build:
                     f.write(body)
         os.remove(archive)
 
+    def pl_mpeg(self):
+        to = os.path.join(self.src, 'external', 'pl_mpeg', 'pl_mpeg.h')
+        os.makedirs(os.path.dirname(to), exist_ok=True)
+        download(PLMPEG_URL, to)
+        with open(to, 'rb') as f:
+            if hashlib.sha256(f.read()).hexdigest() != PLMPEG_SHA256:
+                raise SetupError('pl_mpeg failed its checksum.')
+
     def build(self):
         progress(0.05, 'Getting the compiler (the biggest download)')
         prefix = os.path.join(fetch('gcc', self.tools), 'bin', 'x86_64-w64-mingw32-')
@@ -420,6 +431,7 @@ class Build:
         sdl = os.path.join(sdl, 'x86_64-w64-mingw32')
         self.source()
         self.libchdr()
+        self.pl_mpeg()
 
         progress(0.45, 'Compiling the shaders')
         shaders = os.path.join(self.src, 'runner', 'shaders')
@@ -440,7 +452,7 @@ class Build:
         # values on Windows' 16-byte aligned stack and then use instructions that crash there: changing any
         # setting in the game did (issue #16). This makes the assembler write the unaligned forms instead.
         flags = ['-O3', '-march=native', '-mtune=native', '-std=c11', '-flto', '-Wa,-muse-unaligned-vector-move',
-                 '-Irunner/include', '-Irecompiler/include', '-Iexternal/sh2-recomp-core/common',
+                 '-Irunner/include', '-Irecompiler/include', '-Iexternal/sh2-recomp-core/common', '-Iexternal/pl_mpeg',
                  '-DDISC_WITH_CHD', '-DCHDR_SYSTEM_ZLIB', '-DCHDR_SYSTEM_ZSTD', '-DWANT_RAW_DATA_SECTOR=1',
                  '-DWANT_SUBCODE=1', '-DVERIFY_BLOCK_CRC=1', '-Iexternal/libchdr/include',
                  '-Iexternal/libchdr/deps/lzma-26.02/include', '-I' + zlib, '-I' + os.path.join(zstd, 'lib'),
@@ -448,7 +460,7 @@ class Build:
                  '-I' + os.path.join(vulkan, 'include')]
         sources = ['runner/src/%s.c' % n for n in (
             'bus scu_dsp sh2_interp bios cdblock vdp1 debugview vdp2 m68k m68k_bus scsp scsp_dsp sound png smpc '
-            'window vulkan_renderer runtime_settings game_overlay game_overlay_vk').split()]
+            'window vulkan_renderer runtime_settings game_overlay game_overlay_vk movie_replace').split()]
         sources += ['recompiler/src/disc.c', 'recompiler/src/game_config.c', 'recompiler/src/disc_chd.c',
                     'external/sh2-recomp-core/common/sh2_decoder.c', 'external/libchdr/deps/lzma-26.02/src/LzmaDec.c']
         chd = os.path.join(self.src, 'external', 'libchdr', 'src')
@@ -546,7 +558,37 @@ def setup(a):
     for name, to in (('cheats.txt', game), ('console.bin', game), ('settings.ini', data)):
         if not os.path.exists(os.path.join(to, name)):
             shutil.copyfile(os.path.join(kit, 'game', name), os.path.join(to, name))
+    try:
+        movies(kit, data, os.path.abspath(a.disc))
+    except Exception as e:  # optional: never keeps the game from starting
+        say('The movies could not be cleaned up (%s); the game shows its own.' % e)
     progress(1, 'Ready')
+
+
+def movies(kit, data, disc):
+    """Cleaned-up movies (optional): an MPEG-1 copy of every movie, made with this system's ffmpeg.
+    Without ffmpeg, or with a .chd, the game shows its own movies."""
+    out = os.path.join(data, 'movies')
+    script = os.path.join(kit, 'movies.py')
+    with open(script, 'rb') as f:
+        want = hashlib.sha256(f.read()).hexdigest() + ' ' + disc
+    if text_of(os.path.join(out, '.made')) == want:
+        return
+    ffmpeg = shutil.which('ffmpeg')
+    if disc.lower().endswith('.chd'):
+        say('Cleaned-up movies are made from a .cue or .iso disc image; with a .chd the game shows its own movies.')
+        return
+    if not ffmpeg or not shutil.which('ffprobe'):
+        say('ffmpeg is not installed, so the game shows its own movies. Install ffmpeg and run setup again '
+            'for the cleaned-up movies.')
+        return
+    progress(0.98, 'Cleaning up the movies (a couple of minutes)')
+    p = subprocess.run([sys.executable, '-I', script, '--out', out, '--ext', 'CAK', '--ffmpeg', ffmpeg, '--disc', disc])
+    if p.returncode == 0:
+        with open(os.path.join(out, '.made'), 'w', encoding='utf-8') as f:
+            f.write(want + '\n')
+    else:
+        say('Some movies could not be cleaned up; those show as the original. Setup tries again next time.')
 
 
 def main():

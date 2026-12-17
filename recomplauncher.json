@@ -20,7 +20,7 @@
   "prepare": {
     "program": ["prepare-baroque.cmd", "prepare-linux.sh"],
     "args": ["-Disc", "{input:disc}", "-Bios", "{input:bios}", "-Install", "{install}", "-Local", "{local}"],
-    "label": "Checking your disc and BIOS, then building the runtime (needs internet, about 10 minutes the first time)",
+    "label": "Checking your disc and BIOS, then building the runtime and cleaning up the movies (needs internet, about 12 minutes the first time)",
     "timeout": 3600
   },
   "start": {
@@ -117,6 +117,17 @@
         {"label": "240 Hz", "set": {"Video/Interpolation": "240", "Video/TargetHz": "240"}}
       ],
       "defaults": {"Video/Interpolation": "0", "Video/TargetHz": "120"}
+    },
+    {
+      "id": "movies",
+      "label": "Movies",
+      "group": "Picture",
+      "help": "Cleaned up: an MPEG-1 copy of each movie, made from your disc at setup (Cinepak blocks smoothed, 2x upscaled). Needs a .cue or .iso disc image.",
+      "choices": [
+        {"label": "Cleaned up (MPEG-1)", "set": {"Video/Movies": "1"}},
+        {"label": "Original", "set": {"Video/Movies": "0"}}
+      ],
+      "defaults": {"Video/Movies": "1"}
     },
     {
       "id": "volume",
