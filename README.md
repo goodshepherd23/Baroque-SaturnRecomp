@@ -36,7 +36,7 @@ launcher, and settings that make it pleasant to play on a laptop.
   (tested: v1.0.1) both identify as T-33901G.
 - **A Sega Saturn BIOS** dumped from your own console (512 KB). A Japanese BIOS is
   recommended for this Japanese disc. The kit author used JP v1.01.
-- About **1.5 GB** of free space and an internet connection for the first launch.
+- About **2 GB** of free space and an internet connection for the first launch.
 
 ## Install
 
@@ -53,7 +53,10 @@ On first launch a setup window opens:
 3. It downloads SaturnRecomp at a fixed commit (`26c9715`), applies this kit's
    patches, and builds the runtime. That takes about 5 to 10 minutes. It also
    fetches libchdr (about 1 MB, checked file by file) so a `.chd` can be read directly.
-4. The game starts. Later launches start straight away.
+4. It makes the cleaned-up movies (see below): it installs ffmpeg into the build
+   tools and converts the disc's 13 movies, a couple of minutes. If this fails the
+   game still starts and shows its own movies.
+5. The game starts. Later launches start straight away.
 
 To choose a different disc or BIOS, run `Baroque.exe --setup`. To rebuild the
 runtime, run `Baroque.exe --rebuild`.
@@ -61,15 +64,29 @@ runtime, run `Baroque.exe --rebuild`.
 Setup skips the disc question when it finds a `.cue` or `.chd` in a `disc` folder
 (next to `Baroque.exe` or in the data folder) or right next to `Baroque.exe`.
 
-**Linux (Wine or Proton):** setup needs Windows PowerShell, which Wine does not
-provide, so run the first setup on Windows in portable mode (see below) with the
-disc in the app folder's `disc` folder. Setup then records the disc path relative
-to the game, so the whole folder can be copied to Linux and started there with
-`wine Baroque.exe` or Proton. If `game.toml` still holds a path that does not
-exist there (from an older kit, or a disc outside the folder), `Baroque.exe`
-looks for a `.cue`/`.chd` in a `disc` folder or right beside itself and points
-`game.toml` at it (since v0.1.10, noted in `launcher.log`). This is not tested
-under Wine by the author.
+**Linux (Proton or Wine):** since v0.1.13 there is a Linux download,
+`Baroque-SaturnRecomp-v<version>-linux-x64.tar.gz`. Its setup builds the same game
+runtime on your PC without PowerShell or Windows. It needs an x86-64 PC, a distro
+from 2022 or newer (glibc 2.34), Python 3.8 or newer, and about 1.5 GB of space. It
+needs no root and installs no packages.
+
+- **RecompLauncher:** install the Linux build and run its setup. If you already have the
+  Windows build, updates keep you on it: use **Change Build…** in the game's settings
+  and pick the Linux one. `Baroque.exe` then runs through Proton.
+- **By hand:** unpack it, then run
+
+  ```
+  ./prepare-linux.sh --disc /path/to/Baroque.cue --bios /path/to/saturn-bios.bin
+  wine Baroque.exe
+  ```
+
+  Everything stays in that folder. To update, unpack the new version over it and run
+  `prepare-linux.sh` again. Add `--rebuild` to build the runtime again at any time.
+
+The Windows download cannot set itself up on Linux: Wine and Proton only have a
+placeholder for PowerShell that does nothing. A folder already set up on Windows in
+portable mode (see below), with the disc in its `disc` folder, can be copied over and
+started. The author tests the Linux setup on Ubuntu with Wine, not with Proton.
 
 ## Controls
 
@@ -137,6 +154,20 @@ Baroque has a built-in anamorphic widescreen mode for 16:9 TVs. To use it:
 The dungeon then shows a wider view at correct proportions. Menus and movies
 look stretched in this mode, exactly as they did on a widescreen TV.
 
+## Cleaned-up movies
+
+Baroque's movies are Cinepak at 352x224, which shows blocks and banding. Setup
+decodes each movie from your disc with ffmpeg, smooths the blocks and banding,
+doubles the size and keeps the result as MPEG-1 (704x448, about 200 MB in
+`movies\` in the data folder). While a movie plays, the runtime recognises the
+frame the game is showing and draws the cleaned copy of that same frame instead,
+so timing, sound and the burned-in subtitles stay the game's own.
+
+To see the original movies, set **Movies** to **Original** in RecompLauncher, or
+`Movies=0` under `[Video]` in `settings.ini`. Movies are made from a `.cue` or
+`.iso` image; with a `.chd` the game shows its own. On Linux the step uses your
+system's `ffmpeg` if it is installed and is skipped otherwise.
+
 ## Audio buffer
 
 `Baroque.exe` keeps 2048 frames (about 46 ms) of sound queued, twice
@@ -175,7 +206,7 @@ done.
 ## What this kit changes in SaturnRecomp
 
 All of these are general fixes and features, not Baroque-specific hacks. They
-are in `kit\patches` and were offered back to the author in
+are in `kit\patches`. Those from before v0.1.12 were offered back to the author in
 [sonsegajp/SaturnRecomp#1](https://github.com/sonsegajp/SaturnRecomp/issues/1).
 
 - **CD block `GetSectorInfo` (0x54) was missing.** Baroque re-read its sound
@@ -210,6 +241,17 @@ are in `kit\patches` and were offered back to the author in
   `.chd` through [libchdr](https://github.com/rtissera/libchdr) (BSD-3-Clause, pinned in
   `kit\libchdr.sha256`) as if it were one BIN, so `.cue`/`.bin` and `.iso` behave exactly as
   before. Only raw 2352-byte CD images are supported, which is what Saturn CHDs are.
+- **More kinds of `.cue` sheet** (`0009-cue-sheet-compat.patch`). Unquoted file names, lowercase
+  keywords, UTF-8 with a byte-order mark, UTF-16, and file or folder names outside the PC's own
+  language (Japanese, say) used to fail in setup, or pass setup and then not open in the game.
+- **Interpolation on Intel Arc cards** (`0010-gpu-local-buffers.patch`). The picture buffers now
+  go in the graphics card's own memory when the CPU can reach it. On an Arc Pro B50 at 120 Hz that
+  took the game from about 31 fps with constant sound dropouts to 59. An RTX 4060 was already fine
+  and did not change.
+- **Cleaned-up movies** (`0011-cleaned-movies.patch`, `kit\movies.py`). See
+  [Cleaned-up movies](#cleaned-up-movies). The runtime decodes them with
+  [pl_mpeg](https://github.com/phoboslab/pl_mpeg) (MIT, one header, fetched at a fixed
+  commit and checked by SHA-256); [FFmpeg](https://ffmpeg.org) makes them at setup.
 - **Action Replay code support** (`cheats.txt`).
 - Two small diagnostics improvements.
 
@@ -245,12 +287,17 @@ Data folder (%LOCALAPPDATA%\Baroque-SaturnRecomp)
   settings.ini         runtime settings (F1 menu)
   bios\saturn.bin      a copy of your BIOS
   runtime\             the built runtime
+  movies\              cleaned-up movies, about 200 MB (made again by setup if deleted)
   tools\, build\       build tools and SaturnRecomp source, about 1 GB (can be
                        deleted; they are downloaded again if a rebuild is needed)
   setup.log            log of the last setup
   launcher.log         what the launcher moved, and errors
   power-restore.txt    only while a power-mode restore is pending
 ```
+
+Started from RecompLauncher, on Windows and on Linux, the data folder is `recompdata` inside the
+game's folder, your saves too, so RecompLauncher can carry them between a Windows PC and a Linux
+one. When you run `prepare-linux.sh` by hand, everything is in the app folder.
 
 **Backing up:** copy `game\backup.bin` from the data folder. To restore, quit
 the game and put it back in the same place.
@@ -272,12 +319,17 @@ will ask for it again after an update.
 
 ## Troubleshooting
 
+- **Linux: the game closes with exit code 5 when you change any setting:** v0.1.13's Linux
+  setup built the runtime in a way that crashed there. Update to v0.1.14 or newer and run
+  setup again; it rebuilds the runtime once. Windows was not affected.
 - **Setup failed:** `setup.log` in the data folder has the details. Run
   `Baroque.exe` again to retry; finished steps are skipped.
 - **"Not Baroque (T-33901G)":** choose the `.cue` (or `.chd`) of the Japanese disc, and keep
   every `.bin` a `.cue` lists next to it.
 - **"That CHD is not a Sega Saturn disc image":** the `.chd` is not a raw Saturn CD
   (a DVD or PS2 image, say). Use a CD `.chd` or the `.cue`.
+- **Setup works but the game closes straight away:** before v0.1.12 some `.cue` sheets did this (see
+  [#14](https://github.com/goodshepherd23/Baroque-SaturnRecomp/issues/14)). Update, then run `Baroque.exe --setup`.
 - **The game stopped with an error:** see `game\runtime.log` in the data folder.
 - **Slowdown:** lower the internal resolution in F1 (3x is smooth on Intel Iris Xe), close other heavy programs, and on a laptop, plug in.
 
@@ -285,7 +337,8 @@ will ask for it again after an update.
 
 `recomplauncher.json` and `prepare-baroque.cmd` let RecompLauncher ask for the disc (`.cue`,
 `.chd` or `.iso`) and the BIOS on its setup screen, run setup without windows, and start
-the game. They call the same `kit\setup.ps1` as `Baroque.exe`.
+the game. They call the same `kit\setup.ps1` as `Baroque.exe`. The Linux download has
+`prepare-linux.sh` and `kit/setup_linux.py` instead.
 
 The launcher's game page also shows the options from `settings.ini`: window mode, internal
 resolution (1x to 8x), texture filtering, FXAA, model smoothing, widescreen, frame interpolation,
@@ -293,12 +346,15 @@ volume, mute and the audio buffer. It edits the same file F1 does, in the data f
 always agree.
 
 Started from RecompLauncher, the data folder is the game's own `recompdata` folder inside its
-install folder (the launcher passes it as `RECOMPLAUNCHER_DATA`), even with `portable.txt`. The
-launcher then moves, backs up and uninstalls it along with the game. Nothing is moved there from
+install folder (the launcher passes it as `RECOMPLAUNCHER_DATA`), even with `portable.txt`. Only a portable folder
+that was set up elsewhere and copied here stays in use, until you run the launcher's setup. The
+launcher moves, backs up and uninstalls it along with the game. Nothing is moved there from
 `%LOCALAPPDATA%\Baroque-SaturnRecomp` or the app folder, and those are left as they are: if you
 played from RecompLauncher before, quit the game and copy your files (at least `game\backup.bin`
 and `settings.ini`) from `%LOCALAPPDATA%\Baroque-SaturnRecomp` into `recompdata` by hand, or
-restore your saves from the launcher's backups. Started without RecompLauncher, nothing changes.
+restore your saves from the launcher's backups. On Linux, v0.1.13 to v0.1.15 kept the saves in the Proton
+prefix, at `AppData/Local/Baroque-SaturnRecomp/game/backup.bin`: copy that file to
+`recompdata/game/backup.bin`, or restore it the same way. Started without RecompLauncher, nothing changes.
 
 ## Legal
 

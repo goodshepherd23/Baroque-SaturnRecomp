@@ -1,0 +1,72 @@
+diff --git a/runner/src/vulkan_renderer.c b/runner/src/vulkan_renderer.c
+index 46d37da..843ea3c 100644
+--- a/runner/src/vulkan_renderer.c
++++ b/runner/src/vulkan_renderer.c
+@@ -241,8 +241,15 @@ static uint32_t find_memory(saturn_vk_renderer *r, uint32_t bits,
+     return UINT32_MAX;
+ }
+ 
+-static int make_buffer(saturn_vk_renderer *r, vkbuf *b, VkDeviceSize size,
+-                       char *error, size_t error_size)
++/* The compute shaders read and write these buffers for every pixel. The first
++ * host-visible memory type is usually system RAM on a discrete GPU, across PCIe.
++ * On an Intel Arc that stalled the field loop and starved audio (issue #14).
++ * Prefer memory on the card that the CPU can also map (resizable BAR, or the
++ * 256 MB window without it; all of these together are far smaller), and fall
++ * back to system RAM. Integrated GPUs have one kind, so nothing changes there.
++ * from_gpu is for buffers the CPU reads back, where system RAM is the fast one. */
++static int make_buffer_in(saturn_vk_renderer *r, vkbuf *b, VkDeviceSize size,
++                          int from_gpu, char *error, size_t error_size)
+ {
+     VkBufferCreateInfo bi = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+     VkMemoryRequirements mr;
+@@ -253,15 +260,24 @@ static int make_buffer(saturn_vk_renderer *r, vkbuf *b, VkDeviceSize size,
+     bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+     VK_CHECK(vkCreateBuffer(r->device, &bi, NULL, &b->buffer));
+     vkGetBufferMemoryRequirements(r->device, b->buffer, &mr);
+-    mt = find_memory(r, mr.memoryTypeBits,
+-                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
++    const VkMemoryPropertyFlags host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
++                                       VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
++    ai.allocationSize = mr.size;
++    mt = from_gpu ? UINT32_MAX
++                  : find_memory(r, mr.memoryTypeBits, host | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
++    if (mt != UINT32_MAX) {
++        ai.memoryTypeIndex = mt;
++        if (vkAllocateMemory(r->device, &ai, NULL, &b->memory) == VK_SUCCESS) goto allocated;
++        b->memory = VK_NULL_HANDLE;
++    }
++    mt = find_memory(r, mr.memoryTypeBits, host);
+     if (mt == UINT32_MAX) {
+         set_error(error, error_size, "Vulkan device has no coherent host-visible storage memory");
+         goto fail;
+     }
+-    ai.allocationSize = mr.size;
+     ai.memoryTypeIndex = mt;
+     VK_CHECK(vkAllocateMemory(r->device, &ai, NULL, &b->memory));
++allocated:
+     VK_CHECK(vkBindBufferMemory(r->device, b->buffer, b->memory, 0));
+     VK_CHECK(vkMapMemory(r->device, b->memory, 0, size, 0, &b->map));
+     b->size = size;
+@@ -271,6 +287,12 @@ fail:
+     return 0;
+ }
+ 
++static int make_buffer(saturn_vk_renderer *r, vkbuf *b, VkDeviceSize size,
++                       char *error, size_t error_size)
++{
++    return make_buffer_in(r, b, size, 0, error, error_size);
++}
++
+ static void free_buffer(saturn_vk_renderer *r, vkbuf *b)
+ {
+     if (!r->device) return;
+@@ -1005,7 +1027,7 @@ static int readback_image(saturn_vk_renderer *r,VkImage source, uint32_t *pixels
+     if (!r || !source || !pixels || width < 1 || width > 2816 || height < 1 || height > 2048) return 0;
+     if (!saturn_vk_present(r,error,error_size)) return 0;
+     VK_CHECK(vkWaitForFences(r->device,1,&r->fence,VK_TRUE,UINT64_MAX));
+-    if (!make_buffer(r,&readback,(VkDeviceSize)width*height*4,error,error_size)) return 0;
++    if (!make_buffer_in(r,&readback,(VkDeviceSize)width*height*4,1,error,error_size)) return 0;
+     VK_CHECK(vkResetCommandBuffer(r->command,0));
+     VkCommandBufferBeginInfo bi={VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+     bi.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;

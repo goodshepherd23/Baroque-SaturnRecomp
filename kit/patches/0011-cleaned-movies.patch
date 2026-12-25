@@ -1,0 +1,737 @@
+diff --git a/runner/include/movie_replace.h b/runner/include/movie_replace.h
+new file mode 100644
+index 0000000..2f2011d
+--- /dev/null
++++ b/runner/include/movie_replace.h
+@@ -0,0 +1,41 @@
++#ifndef SATURN_MOVIE_REPLACE_H
++#define SATURN_MOVIE_REPLACE_H
++
++/* Cleaned-up movies: setup decodes each movie on the user's disc with ffmpeg
++ * and stores a cleaned, upscaled MPEG-1 copy plus a small fingerprint of every
++ * original frame. While the game draws a movie frame (one VDP1 sprite of the
++ * movie's size), the runtime finds which frame it is by its fingerprint and
++ * shows the matching frame of the cleaned copy over the sprite's rectangle.
++ * Anything it cannot match is left to the game's own picture. */
++
++#include <stdint.h>
++#include "vulkan_renderer.h"
++
++#define MOVIE_FP_W 12
++#define MOVIE_FP_H 8
++#define MOVIE_FP_BYTES (MOVIE_FP_W * MOVIE_FP_H * 3)
++
++typedef struct movie_view {
++    int active;              /* a cleaned frame covers [x0,x1) x [y0,y1) of the VDP1 framebuffer */
++    int fresh;               /* rgba changed since the last view that was returned */
++    const uint8_t *rgba;     /* w x h, RGBA8888 */
++    int w, h;
++    int x0, y0, x1, y1;
++} movie_view;
++
++/* Loads <dir>/movies.txt. Returns the number of movies, 0 when there are none. */
++int  movie_replace_load(const char *dir);
++void movie_replace_set_enabled(int on);
++int  movie_replace_count(void);
++/* Largest cleaned frame, for the renderer's upload image. */
++void movie_replace_max_size(int *w, int *h);
++/* One real (not interpolated) field: the VDP1 operations drawn this field,
++ * the VDP1 VRAM they read, the framebuffer VDP2 shows, and VDP2's registers,
++ * VRAM and display size (for movies drawn into a bitmap layer).
++ * Rectangles are in display dots. */
++void movie_replace_field(const saturn_vk_vdp1_op *ops, unsigned count,
++                         const uint8_t *vdp1_vram, unsigned display_target,
++                         const uint16_t *vdp2_reg, const uint8_t *vdp2_vram, int disp_w, int disp_h,
++                         movie_view *out);
++
++#endif
+diff --git a/runner/src/movie_replace.c b/runner/src/movie_replace.c
+new file mode 100644
+index 0000000..e5532e1
+--- /dev/null
++++ b/runner/src/movie_replace.c
+@@ -0,0 +1,418 @@
++/* Cleaned-up movies. See movie_replace.h.
++ *
++ * Setup writes, in the movies folder:
++ *   movies.txt         "<id> <src_w> <src_h> <frames> <mpg_w> <mpg_h>" per movie ('#' lines are comments)
++ *   <id>.fp            frames x MOVIE_FP_BYTES: the original frame, area-averaged to a
++ *                      MOVIE_FP_W x MOVIE_FP_H grid of RGB bytes
++ *   <id>.mpg           the cleaned copy, MPEG-1, one picture per original frame
++ *
++ * The game draws each movie frame as one textured VDP1 sprite of the movie's
++ * own size in RGB mode. Its texture is the decoded frame, so fingerprinting it
++ * tells which frame of which movie is on screen, whatever the disc timing,
++ * slowdown or skipped frames. Nothing is replaced unless two fields in a row
++ * agree on the movie. */
++
++#include "movie_replace.h"
++#include "saturn.h"
++
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++#define PL_MPEG_IMPLEMENTATION
++#include "pl_mpeg.h"
++
++typedef struct movie {
++    char id[48];
++    int src_w, src_h, frames, mpg_w, mpg_h;
++    uint8_t *fp;      /* frames x MOVIE_FP_BYTES */
++    uint8_t *mean;    /* frames: average of the fingerprint, to skip most frames in a search */
++    int bad;          /* its .mpg could not be decoded: the game's own decode is shown */
++} movie;
++
++static movie *g_movies;
++static int g_count, g_enabled = 1, g_max_w, g_max_h;
++static char g_dir[1024];
++
++/* Lock on one movie. */
++static int g_lock = -1, g_frame = -1, g_miss;
++static int g_cand = -1, g_cand_frame = -1;     /* first sighting, waiting for a second */
++static unsigned g_search_wait;
++
++/* What each VDP1 framebuffer holds: the movie frame drawn into it, if any. */
++typedef struct { int movie, frame, x0, y0, x1, y1; } fb_slot;
++static fb_slot g_slot[2] = { { -1, -1, 0, 0, 0, 0 }, { -1, -1, 0, 0, 0, 0 } };
++
++/* Decoder for the movie being shown. */
++static plm_t *g_plm;
++static int g_plm_movie = -1, g_plm_frame = -1;
++static uint8_t *g_rgba;
++static int g_shown_movie = -1, g_shown_frame = -1;
++
++static void close_decoder(void)
++{
++    if (g_plm) plm_destroy(g_plm);
++    g_plm = NULL; g_plm_movie = -1; g_plm_frame = -1;
++}
++
++int movie_replace_count(void) { return g_enabled ? g_count : 0; }
++void movie_replace_max_size(int *w, int *h) { *w = g_max_w; *h = g_max_h; }
++void movie_replace_set_enabled(int on) { g_enabled = on != 0; }
++
++int movie_replace_load(const char *dir)
++{
++    char path[1200], line[256];
++    FILE *f;
++    snprintf(g_dir, sizeof g_dir, "%s", dir);
++    snprintf(path, sizeof path, "%s/movies.txt", dir);
++    f = fopen(path, "rb");
++    if (!f) return 0;
++    while (fgets(line, sizeof line, f)) {
++        movie m;
++        FILE *fp;
++        size_t want;
++        memset(&m, 0, sizeof m);
++        if (line[0] == '#' || sscanf(line, "%47s %d %d %d %d %d", m.id, &m.src_w, &m.src_h,
++                                     &m.frames, &m.mpg_w, &m.mpg_h) != 6) continue;
++        if (m.frames <= 0 || m.src_w <= 0 || m.src_h <= 0 || m.mpg_w <= 0 || m.mpg_h <= 0 ||
++            m.frames > 1000000 || m.mpg_w > 4096 || m.mpg_h > 4096) continue;
++        snprintf(path, sizeof path, "%s/%s.fp", dir, m.id);
++        fp = fopen(path, "rb");
++        if (!fp) continue;
++        want = (size_t)m.frames * MOVIE_FP_BYTES;
++        m.fp = malloc(want);
++        m.mean = malloc((size_t)m.frames);
++        if (!m.fp || !m.mean || fread(m.fp, 1, want, fp) != want) {
++            fclose(fp); free(m.fp); free(m.mean); continue;
++        }
++        fclose(fp);
++        for (int i = 0; i < m.frames; i++) {
++            unsigned sum = 0;
++            for (int k = 0; k < MOVIE_FP_BYTES; k++) sum += m.fp[(size_t)i * MOVIE_FP_BYTES + k];
++            m.mean[i] = (uint8_t)(sum / MOVIE_FP_BYTES);
++        }
++        {
++            movie *grown = realloc(g_movies, sizeof *g_movies * (size_t)(g_count + 1));
++            if (!grown) { free(m.fp); free(m.mean); break; }
++            g_movies = grown;
++        }
++        g_movies[g_count++] = m;
++        if (m.mpg_w > g_max_w) g_max_w = m.mpg_w;
++        if (m.mpg_h > g_max_h) g_max_h = m.mpg_h;
++    }
++    fclose(f);
++    if (g_count) {
++        g_rgba = malloc((size_t)g_max_w * (size_t)g_max_h * 4u);
++        if (!g_rgba) g_count = 0;
++        /* plm_frame_to_rgba writes R, G and B only: the alpha bytes stay opaque from here. */
++        else memset(g_rgba, 0xFF, (size_t)g_max_w * (size_t)g_max_h * 4u);
++    }
++    fprintf(stderr, "[movies] %d cleaned movies in %s\n", g_count, dir);
++    return g_count;
++}
++
++/* Where a movie frame lives: a VDP1 sprite texture (RGB555, big-endian words)
++ * or a VDP2 bitmap read through its scroll position (RGB555 or RGB888). */
++typedef struct pic_src {
++    const uint8_t *mem;
++    uint32_t mask;          /* memory size - 1 */
++    uint32_t base;
++    int pitch, bw, bh;      /* pitch in dots; bitmap wrap (VDP2), 0 for a sprite */
++    int sx, sy;             /* VDP2 scroll */
++    int rgb888;
++} pic_src;
++
++static void pixel(const pic_src *p, int x, int y, unsigned *r, unsigned *g, unsigned *b)
++{
++    if (p->bw) { x = (x + p->sx) & (p->bw - 1); y = (y + p->sy) & (p->bh - 1); }
++    uint32_t dot = (uint32_t)(y * p->pitch + x);
++    if (p->rgb888) {
++        uint32_t a = p->base + dot * 4u;
++        /* 0x80BBGGRR: quantised to 5 bits like the fingerprint made at setup */
++        *b = p->mem[(a + 1u) & p->mask] >> 3; *g = p->mem[(a + 2u) & p->mask] >> 3; *r = p->mem[(a + 3u) & p->mask] >> 3;
++    } else {
++        uint32_t a = p->base + dot * 2u;
++        unsigned v = ((unsigned)p->mem[a & p->mask] << 8) | p->mem[(a + 1u) & p->mask];
++        *r = v & 31u; *g = (v >> 5) & 31u; *b = (v >> 10) & 31u;
++    }
++}
++
++/* The same grid setup makes from ffmpeg's decode in 15-bit colour. */
++static void fingerprint(const pic_src *p, int w, int h, uint8_t *out, int *flat)
++{
++    int lo = 255, hi = 0;
++    for (int cy = 0; cy < MOVIE_FP_H; cy++) {
++        int y0 = cy * h / MOVIE_FP_H, y1 = (cy + 1) * h / MOVIE_FP_H;
++        for (int cx = 0; cx < MOVIE_FP_W; cx++) {
++            int x0 = cx * w / MOVIE_FP_W, x1 = (cx + 1) * w / MOVIE_FP_W;
++            unsigned sr = 0, sg = 0, sb = 0, n = 0;
++            for (int y = y0; y < y1; y += 2)
++                for (int x = x0; x < x1; x += 2) {
++                    unsigned r, g, b;
++                    pixel(p, x, y, &r, &g, &b);
++                    sr += (r << 3) | (r >> 2); sg += (g << 3) | (g >> 2); sb += (b << 3) | (b >> 2);
++                    n++;
++                }
++            if (!n) n = 1;
++            uint8_t *o = out + (cy * MOVIE_FP_W + cx) * 3;
++            o[0] = (uint8_t)(sr / n); o[1] = (uint8_t)(sg / n); o[2] = (uint8_t)(sb / n);
++            unsigned l = (o[0] * 2u + o[1] * 5u + o[2]) / 8u;
++            if ((int)l < lo) lo = (int)l;
++            if ((int)l > hi) hi = (int)l;
++        }
++    }
++    *flat = hi - lo < 16;
++}
++
++static int known_size(int w, int h)
++{
++    for (int m = 0; m < g_count; m++)
++        if (g_movies[m].src_w == w && g_movies[m].src_h == h) return 1;
++    return 0;
++}
++
++static unsigned sad(const uint8_t *a, const uint8_t *b, unsigned stop)
++{
++    unsigned d = 0;
++    for (int k = 0; k < MOVIE_FP_BYTES; k++) {
++        int v = (int)a[k] - (int)b[k];
++        d += (unsigned)(v < 0 ? -v : v);
++        if (d >= stop) return d;
++    }
++    return d;
++}
++
++#define LOCK_LIMIT   (MOVIE_FP_BYTES * 12u)   /* mean difference per byte while following */
++#define FIND_LIMIT   (MOVIE_FP_BYTES * 7u)    /* tighter when picking a movie from nothing */
++
++/* Best frame of movie m within [lo, hi]. Of equal matches it prefers the earliest at or
++ * after `from`, then the latest before it, so a still or black stretch (many equal frames)
++ * holds the position instead of pulling it back. */
++static int best_in(const movie *m, const uint8_t *fp, int lo, int hi, int from, unsigned limit, unsigned *dist)
++{
++    unsigned best = limit;
++    int at = -1;
++    if (lo < 0) lo = 0;
++    if (hi >= m->frames) hi = m->frames - 1;
++    if (from < lo) from = lo;
++    for (int i = from; i <= hi; i++) {
++        unsigned d = sad(fp, m->fp + (size_t)i * MOVIE_FP_BYTES, best);
++        if (d < best) { best = d; at = i; }
++    }
++    for (int i = from - 1; i >= lo; i--) {
++        unsigned d = sad(fp, m->fp + (size_t)i * MOVIE_FP_BYTES, best);
++        if (d < best) { best = d; at = i; }
++    }
++    *dist = best;
++    return at;
++}
++
++static int search_all(const uint8_t *fp, int w, int h, int *frame)
++{
++    unsigned sum = 0, best = FIND_LIMIT;
++    int at = -1, atf = -1;
++    for (int k = 0; k < MOVIE_FP_BYTES; k++) sum += fp[k];
++    int mean = (int)(sum / MOVIE_FP_BYTES);
++    for (int i = 0; i < g_count; i++) {
++        const movie *m = &g_movies[i];
++        if (m->src_w != w || m->src_h != h || m->bad) continue;
++        for (int f = 0; f < m->frames; f++) {
++            int dm = (int)m->mean[f] - mean;
++            if (dm < -8 || dm > 8) continue;
++            unsigned d = sad(fp, m->fp + (size_t)f * MOVIE_FP_BYTES, best);
++            if (d < best) { best = d; at = i; atf = f; }
++        }
++    }
++    *frame = atf;
++    return at;
++}
++
++/* Track the movie through one sighting of its sprite. Returns the frame, or -1. */
++static int follow(const uint8_t *fp, int flat, int w, int h, int *movie_out)
++{
++    unsigned d;
++    if (g_lock >= 0) {
++        const movie *m = &g_movies[g_lock];
++        if (m->src_w == w && m->src_h == h) {
++            int f = best_in(m, fp, g_frame - 3, g_frame + 45, g_frame, LOCK_LIMIT, &d);
++            if (f >= 0) { g_frame = f; g_miss = 0; *movie_out = g_lock; return f; }
++            /* A few misses (a dropped or garbled field) keep the last frame up. */
++            if (++g_miss < 4) { *movie_out = g_lock; return g_frame; }
++        }
++        /* Another size is another picture: never cover it with this movie. */
++        g_lock = -1; g_frame = -1; g_miss = 0;
++    }
++    if (flat) return -1;   /* a black or one-colour frame says nothing about which movie */
++    if (g_cand >= 0) {
++        const movie *m = &g_movies[g_cand];
++        if (m->src_w == w && m->src_h == h) {
++            int f = best_in(m, fp, g_cand_frame, g_cand_frame + 45, g_cand_frame, FIND_LIMIT, &d);
++            if (f >= 0) {
++                g_lock = g_cand; g_frame = f; g_miss = 0; g_cand = -1;
++                *movie_out = g_lock;
++                return f;
++            }
++        }
++        g_cand = -1;
++    }
++    if (g_search_wait) { g_search_wait--; return -1; }
++    {
++        int f, mv = search_all(fp, w, h, &f);
++        if (mv >= 0) { g_cand = mv; g_cand_frame = f; }
++        else g_search_wait = 3;
++    }
++    return -1;
++}
++
++static int decode_to(int mv, int frame)
++{
++    const movie *m = &g_movies[mv];
++    plm_frame_t *pic = NULL;
++    if (g_plm_movie != mv) {
++        char path[1200];
++        close_decoder();
++        snprintf(path, sizeof path, "%s/%s.mpg", g_dir, m->id);
++        g_plm = plm_create_with_filename(path);
++        if (!g_plm) return 0;
++        plm_set_audio_enabled(g_plm, 0);
++        /* pl_mpeg's first seek in a file fails until the duration has been read once. */
++        if (plm_get_duration(g_plm) <= 0) { close_decoder(); return 0; }
++        plm_set_loop(g_plm, 0);
++        g_plm_movie = mv; g_plm_frame = -1;
++    }
++    if (frame == g_plm_frame) return 1;
++    if (frame < g_plm_frame || frame > g_plm_frame + 30) {
++        /* Pictures are numbered at 30 per second. Seek to the intra picture at or before the
++         * frame and count from there: pl_mpeg truncates the seek time, so the times of the
++         * pictures after it can be one frame low, and seek_exact would overshoot by one. */
++        double fps = plm_get_framerate(g_plm);
++        if (fps <= 0) fps = 30.0;
++        /* pl_mpeg's seek can miss an intra picture and find none at all; an earlier target then
++         * finds one, and as a last resort the file is decoded from its start. */
++        for (int back = 0; back <= 300 && !pic; back += 30)
++            pic = plm_seek_frame(g_plm, (frame - back > 0 ? frame - back + 0.5 : 0.5) / fps, 0);
++        if (pic) g_plm_frame = (int)(pic->time * fps + 0.5);
++        if (!pic || g_plm_frame > frame) { plm_rewind(g_plm); g_plm_frame = -1; pic = NULL; }
++    }
++    while (g_plm_frame < frame) {
++        pic = plm_decode_video(g_plm);
++        if (!pic) return 0;
++        g_plm_frame++;
++    }
++    if (!pic) return 1;   /* already showing it */
++    if ((int)pic->width != m->mpg_w || (int)pic->height != m->mpg_h) return 0;
++    plm_frame_to_rgba(pic, g_rgba, m->mpg_w * 4);
++    return 2;
++}
++
++/* A movie in an NBG0/NBG1 bitmap, shown 1:1 from the screen's top-left (Baroque). */
++static int vdp2_movie(const uint16_t *reg, const uint8_t *vram, int disp_w, int disp_h, fb_slot *slot, unsigned *layer)
++{
++    for (int n = 0; n < 2; n++) {
++        unsigned ch = (unsigned)(reg[0x28 >> 1] >> (n * 8)) & 0xFFu, colours = (ch >> 4) & 7u;
++        if (!((reg[0x20 >> 1] >> n) & 1u) || !((ch >> 1) & 1u) || (colours != 3u && colours != 4u)) continue;
++        if (reg[0x9A >> 1] & (n ? 0x3F00u : 0x3Fu)) continue;            /* line/vertical cell scroll */
++        unsigned zx = reg[(0x78 + n * 0x10) >> 1] & 7u, zxd = reg[(0x7A + n * 0x10) >> 1];
++        unsigned zy = reg[(0x7C + n * 0x10) >> 1] & 7u, zyd = reg[(0x7E + n * 0x10) >> 1];
++        if (!((zx == 1u && !(zxd >> 8)) || (!zx && !zxd)) || !((zy == 1u && !(zyd >> 8)) || (!zy && !zyd))) continue;
++        int w = -1, h = -1;
++        for (int m = 0; m < g_count; m++)
++            if (g_movies[m].src_w <= disp_w && g_movies[m].src_h <= disp_h &&
++                g_movies[m].src_w * 4 >= disp_w * 3 && g_movies[m].src_h * 4 >= disp_h * 3) {
++                w = g_movies[m].src_w; h = g_movies[m].src_h; break;
++            }
++        if (w < 0) return 0;
++        pic_src p;
++        memset(&p, 0, sizeof p);
++        p.mem = vram; p.mask = VDP2_VRAM_SZ - 1u;
++        p.base = (uint32_t)((reg[0x3C >> 1] >> (n * 4)) & 7u) * 0x20000u;
++        p.bw = (ch >> 3) & 1u ? 1024 : 512; p.bh = (ch >> 2) & 1u ? 512 : 256; p.pitch = p.bw;
++        p.sx = (int)((int16_t)(reg[(0x70 + n * 0x10) >> 1] << 5) >> 5);
++        p.sy = (int)((int16_t)(reg[(0x74 + n * 0x10) >> 1] << 5) >> 5);
++        p.rgb888 = colours == 4u;
++        uint8_t fp[MOVIE_FP_BYTES];
++        int flat, mv = -1, f;
++        fingerprint(&p, w, h, fp, &flat);
++        f = follow(fp, flat, w, h, &mv);
++        if (f < 0) return 0;
++        slot->movie = mv; slot->frame = f;
++        /* Where it was fingerprinted: from the screen's top-left. */
++        slot->x0 = 0; slot->y0 = 0; slot->x1 = w; slot->y1 = h;
++        *layer = (unsigned)n;
++        return 1;
++    }
++    return 0;
++}
++
++/* The layer is being faded or tinted with VDP2 colour offset: the cleaned frame, drawn on
++ * top, would not be, so the game's own picture is shown instead. bit: 0 NBG0, 1 NBG1, 6 sprite. */
++static int colour_offset(const uint16_t *reg, unsigned bit)
++{
++    if (!((reg[0x110 >> 1] >> bit) & 1u)) return 0;
++    const uint16_t *o = reg + (((reg[0x112 >> 1] >> bit) & 1u ? 0x11A : 0x114) >> 1);
++    return ((o[0] | o[1] | o[2]) & 0x1FFu) != 0;
++}
++
++void movie_replace_field(const saturn_vk_vdp1_op *ops, unsigned count,
++                         const uint8_t *vdp1_vram, unsigned display_target,
++                         const uint16_t *vdp2_reg, const uint8_t *vdp2_vram, int disp_w, int disp_h,
++                         movie_view *out)
++{
++    unsigned touched = 0;
++    fb_slot found[2] = { { -1, -1, 0, 0, 0, 0 }, { -1, -1, 0, 0, 0, 0 } };
++    memset(out, 0, sizeof *out);
++    if (!g_enabled || !g_count) return;
++    for (unsigned i = 0; i < count; i++) {
++        const saturn_vk_vdp1_op *o = &ops[i];
++        unsigned t = o->target & 1u;
++        touched |= 1u << t;
++        if (o->kind != SATURN_VK_VDP1_QUAD || !o->textured) continue;
++        if (((o->pmod >> 3) & 7u) != 5u) continue;              /* RGB texture */
++        if (o->pmod & 7u) continue;                             /* shaded or blended: not a plain frame */
++        if (o->tw < 64 || o->th < 64) continue;
++        int x0 = o->xy[0], y0 = o->xy[1], x1 = o->xy[0], y1 = o->xy[1];
++        for (int k = 1; k < 4; k++) {
++            if (o->xy[k * 2] < x0) x0 = o->xy[k * 2];
++            if (o->xy[k * 2] > x1) x1 = o->xy[k * 2];
++            if (o->xy[k * 2 + 1] < y0) y0 = o->xy[k * 2 + 1];
++            if (o->xy[k * 2 + 1] > y1) y1 = o->xy[k * 2 + 1];
++        }
++        if (!known_size((int)o->tw, (int)o->th)) continue;
++        {
++            uint8_t fp[MOVIE_FP_BYTES];
++            int flat, mv = -1, f;
++            pic_src p = { vdp1_vram, VDP1_VRAM_SZ - 1u, o->chr, (int)o->tw, 0, 0, 0, 0, 0 };
++            fingerprint(&p, (int)o->tw, (int)o->th, fp, &flat);
++            f = follow(fp, flat, (int)o->tw, (int)o->th, &mv);
++            if (f >= 0) {
++                found[t].movie = mv; found[t].frame = f;
++                found[t].x0 = x0; found[t].y0 = y0; found[t].x1 = x1 + 1; found[t].y1 = y1 + 1;
++            }
++        }
++    }
++    for (unsigned t = 0; t < 2; t++) if (touched & (1u << t)) g_slot[t] = found[t];
++    {
++        fb_slot bg = { -1, -1, 0, 0, 0, 0 };
++        const fb_slot *s = &g_slot[display_target & 1u];
++        unsigned layer = 6;
++        /* Either the sprite or the bitmap is followed in one field, not both. */
++        if (s->movie < 0 && vdp2_movie(vdp2_reg, vdp2_vram, disp_w, disp_h, &bg, &layer)) s = &bg;
++        if (s->movie < 0 || colour_offset(vdp2_reg, layer)) { g_shown_movie = -1; return; }
++        int r = decode_to(s->movie, s->frame);
++        if (!r) {
++            /* Once is enough: from now on this movie is the game's own. */
++            fprintf(stderr, "[movies] could not decode %s frame %d; showing the original\n", g_movies[s->movie].id, s->frame);
++            g_movies[s->movie].bad = 1;
++            g_slot[0].movie = g_slot[1].movie = -1; g_lock = -1; g_cand = -1; close_decoder(); g_shown_movie = -1; return;
++        }
++        out->active = 1;
++        out->fresh = r == 2 || g_shown_movie != s->movie || g_shown_frame != s->frame;
++        out->rgba = g_rgba;
++        out->w = g_movies[s->movie].mpg_w; out->h = g_movies[s->movie].mpg_h;
++        out->x0 = s->x0; out->y0 = s->y0; out->x1 = s->x1; out->y1 = s->y1;
++        g_shown_movie = s->movie; g_shown_frame = s->frame;
++        if (getenv("SATURN_MOVIELOG"))
++            fprintf(stderr, "[movies] %s frame %d at %d,%d-%d,%d\n", g_movies[s->movie].id,
++                    s->frame, s->x0, s->y0, s->x1, s->y1);
++    }
++}
+diff --git a/runner/src/movie_vk.h b/runner/src/movie_vk.h
+new file mode 100644
+index 0000000..a9a6a36
+--- /dev/null
++++ b/runner/src/movie_vk.h
+@@ -0,0 +1,134 @@
++/* Cleaned-up movies, Vulkan side (included by vulkan_renderer.c after the
++ * renderer struct). The cleaned frame is uploaded to its own image and blitted
++ * with linear filtering over the movie sprite's rectangle, after the game
++ * picture and before the overlay, so subtitles still draw on top. */
++
++#include "movie_replace.h"
++
++typedef struct movie_vk {
++    VkImage image;
++    VkDeviceMemory image_memory;
++    VkBuffer staging;
++    VkDeviceMemory staging_memory;
++    void *map;
++    int w, h, ready;
++    movie_view view;
++} movie_vk;
++
++static void movie_vk_free(saturn_vk_renderer *r)
++{
++    movie_vk *m = r->movie_vk;
++    if (!m) return;
++    if (m->map) vkUnmapMemory(r->device, m->staging_memory);
++    if (m->staging) vkDestroyBuffer(r->device, m->staging, NULL);
++    if (m->staging_memory) vkFreeMemory(r->device, m->staging_memory, NULL);
++    if (m->image) vkDestroyImage(r->device, m->image, NULL);
++    if (m->image_memory) vkFreeMemory(r->device, m->image_memory, NULL);
++    free(m);
++    r->movie_vk = NULL;
++}
++
++/* Lazily made on the first movie frame; any failure just turns the feature off. */
++static movie_vk *movie_vk_get(saturn_vk_renderer *r)
++{
++    movie_vk *m = r->movie_vk;
++    if (m) return m->ready ? m : NULL;
++    m = calloc(1, sizeof *m);
++    if (!m) return NULL;
++    r->movie_vk = m;
++    movie_replace_max_size(&m->w, &m->h);
++    if (m->w <= 0 || m->h <= 0) return NULL;
++
++    VkImageCreateInfo ii = { VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
++    ii.imageType = VK_IMAGE_TYPE_2D; ii.format = VK_FORMAT_R8G8B8A8_UNORM;
++    ii.extent.width = (uint32_t)m->w; ii.extent.height = (uint32_t)m->h; ii.extent.depth = 1;
++    ii.mipLevels = 1; ii.arrayLayers = 1; ii.samples = VK_SAMPLE_COUNT_1_BIT;
++    ii.tiling = VK_IMAGE_TILING_OPTIMAL;
++    ii.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
++    ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
++    if (vkCreateImage(r->device, &ii, NULL, &m->image) != VK_SUCCESS) return NULL;
++    VkMemoryRequirements mr;
++    vkGetImageMemoryRequirements(r->device, m->image, &mr);
++    uint32_t mt = find_memory(r, mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
++    if (mt == UINT32_MAX) mt = find_memory(r, mr.memoryTypeBits, 0);
++    VkMemoryAllocateInfo ai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
++    ai.allocationSize = mr.size; ai.memoryTypeIndex = mt;
++    if (mt == UINT32_MAX || vkAllocateMemory(r->device, &ai, NULL, &m->image_memory) != VK_SUCCESS ||
++        vkBindImageMemory(r->device, m->image, m->image_memory, 0) != VK_SUCCESS) return NULL;
++
++    VkBufferCreateInfo bi = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
++    bi.size = (VkDeviceSize)m->w * (VkDeviceSize)m->h * 4u;
++    bi.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
++    bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
++    if (vkCreateBuffer(r->device, &bi, NULL, &m->staging) != VK_SUCCESS) return NULL;
++    vkGetBufferMemoryRequirements(r->device, m->staging, &mr);
++    mt = find_memory(r, mr.memoryTypeBits,
++                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
++    ai.allocationSize = mr.size; ai.memoryTypeIndex = mt;
++    if (mt == UINT32_MAX || vkAllocateMemory(r->device, &ai, NULL, &m->staging_memory) != VK_SUCCESS ||
++        vkBindBufferMemory(r->device, m->staging, m->staging_memory, 0) != VK_SUCCESS ||
++        vkMapMemory(r->device, m->staging_memory, 0, VK_WHOLE_SIZE, 0, &m->map) != VK_SUCCESS) return NULL;
++    m->ready = 1;
++    return m;
++}
++
++/* A real field: see what the game draws. Runs before any picture of this field is recorded. */
++static void movie_vk_field(saturn_vk_renderer *r, saturn *s, int width, int height)
++{
++    movie_view v;
++    if (!movie_replace_count()) return;
++    movie_replace_field(r->pending, r->pending_count, s->vdp1_vram, (unsigned)(s->fb_draw ^ 1),
++                        s->vdp2_reg, s->vdp2_vram, width, height, &v);
++    movie_vk *m = movie_vk_get(r);
++    if (!m) return;
++    if (v.active && v.fresh) {
++        /* The fence at the top of saturn_vk_render has retired the last copy out of staging. */
++        memcpy(m->map, v.rgba, (size_t)v.w * (size_t)v.h * 4u);
++    }
++    v.fresh = v.active && (v.fresh || !m->view.active || m->view.fresh);
++    m->view = v;
++}
++
++/* Inside the command buffer, after the game picture reached the swapchain image. */
++static void movie_vk_record(saturn_vk_renderer *r, VkImage target, int width, int height,
++                            int x0, int y0, int x1, int y1)
++{
++    movie_vk *m = r->movie_vk;
++    if (!m || !m->ready || !m->view.active) return;
++    movie_view *v = &m->view;
++    if (v->fresh) {
++        image_barrier(r->command, m->image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
++                      0, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
++        VkBufferImageCopy c = { 0 };
++        c.bufferRowLength = (uint32_t)v->w;
++        c.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; c.imageSubresource.layerCount = 1;
++        c.imageExtent.width = (uint32_t)v->w; c.imageExtent.height = (uint32_t)v->h; c.imageExtent.depth = 1;
++        vkCmdCopyBufferToImage(r->command, m->staging, m->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
++        image_barrier(r->command, m->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
++                      VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
++        v->fresh = 0;
++    }
++    int sx0 = v->x0 < 0 ? 0 : v->x0, sy0 = v->y0 < 0 ? 0 : v->y0;
++    int sx1 = v->x1 > width ? width : v->x1, sy1 = v->y1 > height ? height : v->y1;
++    if (sx1 <= sx0 || sy1 <= sy0 || width < 1 || height < 1) return;
++    /* Source part that stays on screen when the sprite is partly off it. */
++    int spanw = v->x1 - v->x0, spanh = v->y1 - v->y0;
++    VkImageBlit bl = { 0 };
++    bl.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; bl.srcSubresource.layerCount = 1;
++    bl.srcOffsets[0].x = (int32_t)((int64_t)(sx0 - v->x0) * v->w / spanw);
++    bl.srcOffsets[0].y = (int32_t)((int64_t)(sy0 - v->y0) * v->h / spanh);
++    bl.srcOffsets[1].x = (int32_t)((int64_t)(sx1 - v->x0) * v->w / spanw);
++    bl.srcOffsets[1].y = (int32_t)((int64_t)(sy1 - v->y0) * v->h / spanh);
++    bl.srcOffsets[1].z = 1;
++    bl.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; bl.dstSubresource.layerCount = 1;
++    bl.dstOffsets[0].x = x0 + (int32_t)((int64_t)sx0 * (x1 - x0) / width);
++    bl.dstOffsets[0].y = y0 + (int32_t)((int64_t)sy0 * (y1 - y0) / height);
++    bl.dstOffsets[1].x = x0 + (int32_t)((int64_t)sx1 * (x1 - x0) / width);
++    bl.dstOffsets[1].y = y0 + (int32_t)((int64_t)sy1 * (y1 - y0) / height);
++    bl.dstOffsets[1].z = 1;
++    /* The game picture was just blitted into the same image: write after write needs a barrier. */
++    image_barrier(r->command, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
++                  VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
++    vkCmdBlitImage(r->command, m->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, target,
++                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl, VK_FILTER_LINEAR);
++}
+diff --git a/runner/src/vulkan_renderer.c b/runner/src/vulkan_renderer.c
+index a2bb9d2..08239fc 100644
+--- a/runner/src/vulkan_renderer.c
++++ b/runner/src/vulkan_renderer.c
+@@ -151,6 +151,7 @@ struct saturn_vk_renderer {
+     int presented_width,presented_height;
+     game_overlay_vk *overlay;
+     const game_overlay_draw_data *overlay_draw;
++    void *movie_vk;
+ };
+ 
+ static int quality_active(const saturn_vk_renderer *r) {
+@@ -655,6 +656,7 @@ static void image_barrier(VkCommandBuffer cb,VkImage image,VkImageLayout oldl,Vk
+ }
+ 
+ #include "vulkan_quality.h"
++#include "movie_vk.h"
+ 
+ int saturn_vk_render(saturn_vk_renderer *r, saturn *s, int width, int height,
+                      char *error, size_t error_size)
+@@ -706,6 +708,7 @@ int saturn_vk_render(saturn_vk_renderer *r, saturn *s, int width, int height,
+                 r->geometry_material_valid[b]=(cleared&(1u<<b))!=0;
+             }
+         }
++        movie_vk_field(r,s,width,height);
+     } else if(r->picture_vram_pending) {
+         memcpy(r->v1ram.map,r->picture_vram,VDP1_VRAM_SZ);
+         r->picture_vram_pending=0;
+@@ -791,6 +794,7 @@ int saturn_vk_render(saturn_vk_renderer *r, saturn *s, int width, int height,
+     VkImageBlit bl={0};bl.srcSubresource.aspectMask=VK_IMAGE_ASPECT_COLOR_BIT;bl.srcSubresource.layerCount=1;bl.srcOffsets[1].x=width*(int)internal_scale;bl.srcOffsets[1].y=height*(int)internal_scale;bl.srcOffsets[1].z=1;bl.dstSubresource.aspectMask=VK_IMAGE_ASPECT_COLOR_BIT;bl.dstSubresource.layerCount=1;bl.dstOffsets[0].x=x0;bl.dstOffsets[0].y=y0;bl.dstOffsets[1].x=x1;bl.dstOffsets[1].y=y1;bl.dstOffsets[1].z=1;
+     vkCmdBlitImage(r->command,output,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,r->swap_images[image_index],VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&bl,VK_FILTER_NEAREST);
+     image_barrier(r->command,output,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,VK_IMAGE_LAYOUT_GENERAL,VK_ACCESS_TRANSFER_READ_BIT,VK_ACCESS_SHADER_WRITE_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
++    movie_vk_record(r,r->swap_images[image_index],width,height,x0,y0,x1,y1);
+     if(r->overlay&&r->overlay_draw&&r->overlay_draw->command_count) {
+         if(!game_overlay_vk_record(r->overlay,r->command,image_index,r->overlay_draw,error,error_size))goto fail;
+         image_barrier(r->command,r->swap_images[image_index],VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,0,VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
+@@ -1070,7 +1074,7 @@ int saturn_vk_readback_presented(saturn_vk_renderer *r,uint32_t *pixels,int widt
+ void saturn_vk_destroy(saturn_vk_renderer *r)
+ {
+     if(!r)return;if(r->system)vdp1_gpu_bind(r->system,NULL);if(r->device)vkDeviceWaitIdle(r->device);
+-    game_overlay_vk_destroy(r->overlay);r->overlay=NULL;
++    game_overlay_vk_destroy(r->overlay);r->overlay=NULL;movie_vk_free(r);
+     free_buffer(r,&r->quality_fb);free_buffer(r,&r->quality_mesh);
+     quality_free_image(r,r->quality_output,r->quality_view,r->quality_memory);
+     quality_free_image(r,r->quality_resolved,r->resolved_view,r->resolved_memory);
+diff --git a/runner/src/window.c b/runner/src/window.c
+index 6098523..5484dc4 100644
+--- a/runner/src/window.c
++++ b/runner/src/window.c
+@@ -16,6 +16,7 @@
+ #include "game_overlay.h"
+ #include "disc.h"
+ #include "game_config.h"
++#include "movie_replace.h"
+ #include <SDL2/SDL.h>
+ #include <SDL2/SDL_vulkan.h>
+ #include <stdio.h>
+@@ -690,6 +691,37 @@ int main(int argc, char **argv)
+             override_path && *override_path ? "" : "settings.ini");
+         if (base) SDL_free(base);
+         saturn_settings_load(&settings, settings_path);
++        {
++            /* Cleaned-up movies from setup: SATURN_MOVIES, else <exe dir>/../movies.
++             * "Movies=0" under [Video] in settings.ini keeps the game's own decode. */
++            char mdir[1024];
++            const char *mp = getenv("SATURN_MOVIES");
++            int on = 1;
++            FILE *sf = fopen(settings_path, "rb");
++            char line[256];
++            while (sf && fgets(line, sizeof line, sf)) {
++                char *p = line;
++                while (*p == ' ' || *p == '\t') p++;
++                if (!strncmp(p, "Movies", 6)) {
++                    p += 6;
++                    while (*p == ' ' || *p == '\t') p++;
++                    if (*p == '=') {
++                        p++;
++                        while (*p == ' ' || *p == '\t') p++;
++                        on = *p != '0';
++                    }
++                }
++            }
++            if (sf) fclose(sf);
++            if (!mp) {
++                char *mb = SDL_GetBasePath();
++                snprintf(mdir, sizeof mdir, "%s../movies", mb ? mb : "");
++                if (mb) SDL_free(mb);
++                mp = mdir;
++            }
++            movie_replace_set_enabled(on && !getenv("SATURN_NOMOVIES"));
++            if (on) movie_replace_load(mp);
++        }
+         /* An explicit diagnostic override, including 0, wins over persisted
+          * preferences without changing the settings file at startup. */
+         if (getenv("SATURN_PRESENT_HZ")) {
+diff --git a/tools/build_runtime.ps1 b/tools/build_runtime.ps1
+index 0152ff4..8f63a42 100644
+--- a/tools/build_runtime.ps1
++++ b/tools/build_runtime.ps1
+@@ -16,7 +16,7 @@ Set-Location (Split-Path -Parent $PSScriptRoot)
+ $mingw=$env:SATURN_MINGW_BIN
+ if(-not $mingw){$mingw='C:\msys64\mingw64\bin'}
+ $env:PATH=$mingw+';'+$env:PATH
+-$flags=@('-O3','-flto','-march=native','-mtune=native','-std=c11','-Irunner/include','-Irecompiler/include','-Iexternal/sh2-recomp-core/common')
++$flags=@('-O3','-flto','-march=native','-mtune=native','-std=c11','-Irunner/include','-Irecompiler/include','-Iexternal/sh2-recomp-core/common','-Iexternal/pl_mpeg')
+ # .chd disc images: when setup has fetched libchdr into external/libchdr, build it in.
+ # zlib and zstd come from MSYS2 (linked statically); LZMA and FLAC decoding ship with libchdr.
+ $chd=Test-Path 'external/libchdr/src/libchdr_chd.c'
+@@ -28,7 +28,7 @@ $coreProfile=@()
+ if($Profile -ne 'off'){$coreProfile+="-fprofile-$Profile=$profileAbs"}
+ if($Profile -eq 'use'){$coreProfile+=@('-fprofile-correction','-Werror=missing-profile')}
+ $profiledCores=@('sh2_interp','m68k','scsp','scsp_dsp')
+-$sources=@('bus','scu_dsp','sh2_interp','bios','cdblock','vdp1','debugview','vdp2','m68k','m68k_bus','scsp','scsp_dsp','sound','png','smpc','boot','window','vulkan_renderer','runtime_settings','game_overlay','game_overlay_vk') | ForEach-Object {"runner/src/$_.c"}
++$sources=@('bus','scu_dsp','sh2_interp','bios','cdblock','vdp1','debugview','vdp2','m68k','m68k_bus','scsp','scsp_dsp','sound','png','smpc','boot','window','vulkan_renderer','runtime_settings','game_overlay','game_overlay_vk','movie_replace') | ForEach-Object {"runner/src/$_.c"}
+ $sources+=@('recompiler/src/disc.c','recompiler/src/game_config.c','external/sh2-recomp-core/common/sh2_decoder.c')
+ if($chd){
+     $sources+='recompiler/src/disc_chd.c'
+@@ -49,7 +49,7 @@ $link=@()
+ if($Profile -eq 'generate'){$link+='-lgcov'}
+ if($chd){$link+=@('-Wl,-Bstatic','-lzstd','-lz','-Wl,-Bdynamic')}
+ $windowObjects=@($objects | Where-Object { [IO.Path]::GetFileName($_) -ne 'boot.o' })
+-$bootObjects=@($objects | Where-Object { [IO.Path]::GetFileName($_) -notin @('window.o','vulkan_renderer.o','game_overlay.o','game_overlay_vk.o') })
++$bootObjects=@($objects | Where-Object { [IO.Path]::GetFileName($_) -notin @('window.o','vulkan_renderer.o','game_overlay.o','game_overlay_vk.o','movie_replace.o') })
+ & gcc @flags '-Wl,--stack,67108864' @bootObjects @link -o $BootOutput
+ if($LASTEXITCODE){throw 'boot runtime link failed'}
+ & gcc @flags '-Wl,--stack,67108864' @windowObjects @link -lmingw32 -lSDL2main -lSDL2 -lvulkan-1 -o $Output

@@ -5,7 +5,10 @@
  * update that replaces the app folder cannot wipe them. A file named
  * portable.txt beside Baroque.exe keeps everything in the app folder instead.
  * Started by RecompLauncher (RECOMPLAUNCHER_DATA set), everything goes in that
- * folder, and nothing is moved there from the other places.
+ * folder, on Windows and on Linux, the saves too: one place holds them on both
+ * systems, so RecompLauncher can carry them across. Nothing is moved there from
+ * the other places. Only a portable folder that was set up elsewhere and copied
+ * here is used as it is, as long as nothing is set up in the launcher's folder.
  *
  * 0. Moves what v0.1.1 and older kept in the app folder to the data folder,
  *    never replacing anything already there.
@@ -69,11 +72,24 @@ static void note(const wchar_t *msg) {   /* appends to launcher.log in the data 
 static void fail(const wchar_t *msg) { note(msg); if (!quiet) MessageBoxW(NULL, msg, L"Baroque", MB_ICONERROR); }
 
 /* ---------------------------------------------------------- data folder */
+/* portable.txt, with a finished setup beside it (made on another PC and copied here). */
+static int portable_set_up(void) {
+    static const wchar_t *const need[] = { L"portable.txt", L"game\\game.toml", L"runtime\\saturnwin.exe" };
+    wchar_t p[PATHMAX];
+    for (size_t i = 0; i < sizeof need / sizeof *need; i++) {
+        swprintf(p, PATHMAX, L"%ls\\%ls", root, need[i]);
+        if (!is_file(p)) return 0;
+    }
+    return 1;
+}
+
 static void find_data(void) {
     wchar_t p[PATHMAX], local[PATHMAX];
     /* RecompLauncher passes the game's own data folder; it wins over portable.txt. */
     DWORD l = GetEnvironmentVariableW(L"RECOMPLAUNCHER_DATA", data, PATHMAX);
-    if (l && l < PATHMAX) { launcher_data = 1; CreateDirectoryW(data, NULL); return; }
+    if (l && l < PATHMAX && (exists(L"game\\game.toml") || !portable_set_up())) {
+        launcher_data = 1; CreateDirectoryW(data, NULL); return;
+    }
     swprintf(p, PATHMAX, L"%ls\\portable.txt", root);
     DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", local, PATHMAX);
     if (is_file(p) || !n || n >= PATHMAX) { wcscpy(data, root); return; }
@@ -115,6 +131,24 @@ static int runtime_current(void) {
     int ok = fwscanf(f, L"%63ls", v) == 1 && !wcscmp(v, RUNTIME_VERSION);
     fclose(f);
     return ok && exists(L"runtime\\saturnwin.exe");
+}
+
+/* Wine and Proton ship a powershell.exe that does nothing and returns 0, which
+ * looks like a finished setup. Ask for a particular exit code to tell it from
+ * the real one. Called before setup changes or deletes anything. */
+static int powershell_works(void) {
+    wchar_t cmd[] = L"powershell.exe -NoProfile -NonInteractive -Command \"exit 42\"";
+    STARTUPINFOW si = {0}; PROCESS_INFORMATION pi = {0}; si.cb = sizeof si;
+    DWORD code = 0;
+    if (CreateProcessW(NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, root, &si, &pi)) {
+        WaitForSingleObject(pi.hProcess, INFINITE);
+        GetExitCodeProcess(pi.hProcess, &code); CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+    }
+    if (code == 42) return 1;
+    fail(L"Setup needs Windows PowerShell, which is missing or does not work here.\n\n"
+         L"On Linux, use the Linux download and run its setup: prepare-linux.sh, or "
+         L"Set Up in RecompLauncher. The steps are in README.md, under Linux.");
+    return 0;
 }
 
 static int run_setup(const wchar_t *extra) {
@@ -389,15 +423,17 @@ int WINAPI wWinMain(HINSTANCE a, HINSTANCE b, PWSTR args, int show) {
     migrate();
     restore_power();   /* repair anything a killed launcher left behind */
 
-    if (wcsstr(args, L"--rebuild")) { if (!run_setup(L"-Rebuild")) return 1; }
-    else if (wcsstr(args, L"--setup")) {
+    int rebuild = wcsstr(args, L"--rebuild") != NULL, setup = wcsstr(args, L"--setup") != NULL;
+    int needed = !runtime_current() || !exists(L"bios\\saturn.bin") || !exists(L"game\\game.toml");
+    if ((rebuild || setup || needed) && !powershell_works()) return 1;
+
+    if (rebuild) { if (!run_setup(L"-Rebuild")) return 1; }
+    else if (setup) {
         wchar_t p[PATHMAX]; path(p, L"game\\game.toml"); DeleteFileW(p);
         path(p, L"bios\\saturn.bin"); DeleteFileW(p);
         if (!run_setup(L"")) return 1;
     }
-    else if (!runtime_current() || !exists(L"bios\\saturn.bin") || !exists(L"game\\game.toml")) {
-        if (!run_setup(L"")) return 1;
-    }
+    else if (needed) { if (!run_setup(L"")) return 1; }
     fix_disc();
     return play();
 }
