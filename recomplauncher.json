@@ -23,7 +23,8 @@
     "label": "Checking your disc and BIOS, then building the runtime and cleaning up the movies (needs internet, about 12 minutes the first time)"
   },
   "start": {
-    "program": ["Baroque.exe"]
+    "program": ["Baroque.exe"],
+    "opens": "game"
   },
   "config": [
     {
@@ -165,5 +166,17 @@
   "saves": [
     "{data}/game/backup.bin",
     "{data}/settings.ini"
-  ]
+  ],
+  "system": {
+    "windows": {
+      "version": "10",
+      "minimum": {"os": "Windows 10 or 11, 64-bit", "storage": "About 2 GB of free space"}
+    },
+    "linux": {
+      "glibc": "2.34",
+      "minimum": {"os": "Linux on x86-64, with Python 3.8 or newer", "storage": "About 1.5 GB of free space"}
+    },
+    "minimum": {"gpu": "A Vulkan-capable GPU (any recent Intel, AMD or NVIDIA)"},
+    "notes": "An internet connection for the first launch."
+  }
 }
