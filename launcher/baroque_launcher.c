@@ -6,9 +6,8 @@
  * portable.txt beside Baroque.exe keeps everything in the app folder instead.
  * Started by RecompLauncher (RECOMPLAUNCHER_DATA set), everything goes in that
  * folder, on Windows and on Linux, the saves too: one place holds them on both
- * systems, so RecompLauncher can carry them across. Nothing is moved there from
- * the other places. Only a portable folder that was set up elsewhere and copied
- * here is used as it is, as long as nothing is set up in the launcher's folder.
+ * systems, so RecompLauncher can carry them across. It wins over portable.txt,
+ * and nothing is moved there from the other places.
  *
  * 0. Moves what v0.1.1 and older kept in the app folder to the data folder,
  *    never replacing anything already there.
@@ -72,22 +71,11 @@ static void note(const wchar_t *msg) {   /* appends to launcher.log in the data 
 static void fail(const wchar_t *msg) { note(msg); if (!quiet) MessageBoxW(NULL, msg, L"Baroque", MB_ICONERROR); }
 
 /* ---------------------------------------------------------- data folder */
-/* portable.txt, with a finished setup beside it (made on another PC and copied here). */
-static int portable_set_up(void) {
-    static const wchar_t *const need[] = { L"portable.txt", L"game\\game.toml", L"runtime\\saturnwin.exe" };
-    wchar_t p[PATHMAX];
-    for (size_t i = 0; i < sizeof need / sizeof *need; i++) {
-        swprintf(p, PATHMAX, L"%ls\\%ls", root, need[i]);
-        if (!is_file(p)) return 0;
-    }
-    return 1;
-}
-
 static void find_data(void) {
     wchar_t p[PATHMAX], local[PATHMAX];
     /* RecompLauncher passes the game's own data folder; it wins over portable.txt. */
     DWORD l = GetEnvironmentVariableW(L"RECOMPLAUNCHER_DATA", data, PATHMAX);
-    if (l && l < PATHMAX && (exists(L"game\\game.toml") || !portable_set_up())) {
+    if (l && l < PATHMAX) {
         launcher_data = 1; CreateDirectoryW(data, NULL); return;
     }
     swprintf(p, PATHMAX, L"%ls\\portable.txt", root);

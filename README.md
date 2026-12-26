@@ -346,8 +346,7 @@ volume, mute and the audio buffer. It edits the same file F1 does, in the data f
 always agree.
 
 Started from RecompLauncher, the data folder is the game's own `recompdata` folder inside its
-install folder (the launcher passes it as `RECOMPLAUNCHER_DATA`), even with `portable.txt`. Only a portable folder
-that was set up elsewhere and copied here stays in use, until you run the launcher's setup. The
+install folder (the launcher passes it as `RECOMPLAUNCHER_DATA`), even with `portable.txt`. The
 launcher moves, backs up and uninstalls it along with the game. Nothing is moved there from
 `%LOCALAPPDATA%\Baroque-SaturnRecomp` or the app folder, and those are left as they are: if you
 played from RecompLauncher before, quit the game and copy your files (at least `game\backup.bin`
