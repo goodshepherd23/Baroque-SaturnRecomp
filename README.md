@@ -347,6 +347,23 @@ resolution (1x to 8x), texture filtering, FXAA, model smoothing, widescreen, fra
 volume, mute and the audio buffer. It edits the same file F1 does, in the data folder (or beside
 `Baroque.exe` with `portable.txt`), so both always agree.
 
+## Antivirus warnings
+
+`Baroque.exe` is a small, unsigned launcher, and some antivirus engines flag programs that do what it does:
+
+- It runs `kit\setup.ps1` in PowerShell for setup. Before that it runs PowerShell once, hidden, to check that it
+  works (Wine and Proton only have a placeholder).
+- It starts the game, `runtime\saturnwin.exe`, which setup built on your PC.
+- It runs Windows' `powercfg.exe`, hidden, to switch the power mode while you play and to put it back.
+- If you plugged in or unplugged while playing, it leaves a hidden copy of itself running
+  (`Baroque.exe --restore-power`) that puts the other power source's setting back once you switch to it, then
+  exits. It gives up after a week.
+
+From v0.1.16, releases are built by GitHub Actions from this repository's source
+(`.github/workflows/release.yml`). To check that your download is one of those builds:
+
+`gh attestation verify Baroque-SaturnRecomp-v0.1.16-windows-x64.zip --repo goodshepherd23/Baroque-SaturnRecomp`
+
 ## Legal
 
 This project is not affiliated with or endorsed by Sega, Sting or the
