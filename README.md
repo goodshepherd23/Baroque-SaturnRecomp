@@ -390,7 +390,7 @@ volume, mute and the audio buffer. It edits the same file F1 does, in the data f
 From v0.1.16, releases are built by GitHub Actions from this repository's source
 (`.github/workflows/release.yml`). To check that your download is one of those builds:
 
-`gh attestation verify Baroque-SaturnRecomp-v0.1.16-windows-x64.zip --repo goodshepherd23/Baroque-SaturnRecomp`
+`gh attestation verify Baroque-SaturnRecomp-v0.1.17-windows-x64.zip --repo goodshepherd23/Baroque-SaturnRecomp`
 
 ## Legal
 
