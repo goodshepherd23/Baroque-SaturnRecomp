@@ -398,7 +398,7 @@ prefix, at `AppData/Local/Baroque-SaturnRecomp/game/backup.bin`: copy that file 
 From v0.1.16, releases are built by GitHub Actions from this repository's source
 (`.github/workflows/release.yml`). To check that your download is one of those builds:
 
-`gh attestation verify Baroque-SaturnRecomp-v0.1.17-windows-x64.zip --repo goodshepherd23/Baroque-SaturnRecomp`
+`gh attestation verify Baroque-SaturnRecomp-v0.1.18-windows-x64.zip --repo goodshepherd23/Baroque-SaturnRecomp`
 
 ## Legal
 
