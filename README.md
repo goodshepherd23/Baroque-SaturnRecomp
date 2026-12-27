@@ -92,7 +92,7 @@ started. The author tests the Linux setup on Ubuntu with Wine, not with Proton.
 
 | Saturn | Keyboard | Xbox-style controller |
 | --- | --- | --- |
-| D-pad | Arrow keys or WASD | D-pad or left stick |
+| D-pad | Arrow keys or WASD | D-pad or left stick; right stick for left and right |
 | Start | Enter | Start |
 | A / B / C | Z / X / C | A / B / RB |
 | X / Y / Z | R / T / Y | X / Y / LB |
@@ -101,6 +101,33 @@ started. The author tests the Linux setup on Ubuntu with Wine, not with Proton.
 **F1** opens the runtime's settings (resolution, fullscreen, filtering, volume).
 **Esc** quits. The game starts fullscreen. Turn that off in F1 or with
 `Fullscreen=0` in `settings.ini`.
+
+In the dungeon, D-pad left and right turn the view, and L and R sidestep. So the right
+stick turns the view too.
+
+**Changing the controls.** Add a `[Controls]` section to `settings.ini` in your data folder
+(see [Where your files live](#where-your-files-live)) with a line for each Saturn button you
+want to change, then restart the game. For example, to sidestep with the left stick and turn
+only with the right one:
+
+```ini
+[Controls]
+Left  = Left, A, Pad Left, Right Stick Left
+Right = Right, D, Pad Right, Right Stick Right
+L     = Q, Pad LT, Left Stick Left
+R     = E, Pad RT, Left Stick Right
+```
+
+- The Saturn buttons are `Up`, `Down`, `Left`, `Right`, `Start`, `A`, `B`, `C`, `X`, `Y`,
+  `Z`, `L` and `R`. A line replaces everything that button had; buttons without a line
+  keep the table above. Up to eight inputs per button.
+- Keys: letters and digits, `Up`, `Return`, `Tab`, `Left Shift`, `Left Ctrl`, `Keypad 4`
+  and so on (SDL's key names). Esc, F1, F2, Space and F keep their own jobs in the game window.
+- Controller: `Pad A`, `Pad B`, `Pad X`, `Pad Y`, `Pad LB`, `Pad RB`, `Pad LT`, `Pad RT`,
+  `Pad L3`, `Pad R3`, `Pad Start`, `Pad Back`, `Pad Up`, `Pad Down`, `Pad Left`,
+  `Pad Right`, and `Left Stick` or `Right Stick` followed by `Up`, `Down`, `Left` or `Right`.
+- `None` leaves a button without any input. A name the game doesn't know is skipped and
+  noted in `game\runtime.log`.
 
 ## Higher resolution
 
@@ -252,6 +279,7 @@ are in `kit\patches`. Those from before v0.1.12 were offered back to the author 
   [Cleaned-up movies](#cleaned-up-movies). The runtime decodes them with
   [pl_mpeg](https://github.com/phoboslab/pl_mpeg) (MIT, one header, fetched at a fixed
   commit and checked by SHA-256); [FFmpeg](https://ffmpeg.org) makes them at setup.
+- **Controls you can change** (`0012-controls.patch`), and turning with the right stick.
 - **Action Replay code support** (`cheats.txt`).
 - Two small diagnostics improvements.
 

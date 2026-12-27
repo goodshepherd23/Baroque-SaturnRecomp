@@ -1,0 +1,368 @@
+diff --git a/runner/include/pad_bindings.h b/runner/include/pad_bindings.h
+new file mode 100644
+index 0000000..0db2dd4
+--- /dev/null
++++ b/runner/include/pad_bindings.h
+@@ -0,0 +1,169 @@
++#ifndef SATURN_PAD_BINDINGS_H
++#define SATURN_PAD_BINDINGS_H
++
++/* Which keys and controller inputs press which Saturn button.
++ *
++ * settings.ini may carry a [Controls] section with one line per Saturn button:
++ *
++ *     L = Q, Pad LT, Left Stick Left
++ *
++ * A line replaces that button's defaults; buttons without a line keep theirs.
++ * Keys use SDL's names ("A", "Left Shift", "Keypad 4"), controller inputs the
++ * names in pad_inputs below, "None" leaves the button unbound. Saving settings
++ * from the F1 menu keeps the section as it is (runtime_settings.c copies
++ * sections it does not know). */
++#include <SDL2/SDL.h>
++#include <ctype.h>
++#include <stdio.h>
++#include <string.h>
++
++enum { PAD_BIND_MAX = 8, PAD_BIND_BUTTONS = 13, PAD_BIND_DEADZONE = 8000 };
++typedef enum { PAD_BIND_KEY, PAD_BIND_BUTTON, PAD_BIND_AXIS_POS, PAD_BIND_AXIS_NEG } pad_bind_kind;
++typedef struct { pad_bind_kind kind; int code; } pad_bind;
++typedef struct { int count[PAD_BIND_BUTTONS]; pad_bind bind[PAD_BIND_BUTTONS][PAD_BIND_MAX]; } pad_bindings;
++/* The host's inputs at one moment. trigger[] carries the 3D pad's hysteresis. */
++typedef struct {
++    const Uint8 *keys;
++    Uint8 button[SDL_CONTROLLER_BUTTON_MAX];
++    Sint16 axis[SDL_CONTROLLER_AXIS_MAX];
++    Uint8 trigger[2];
++} pad_inputs_now;
++
++/* mask is lo | hi << 8, the active-high layout of pad1_lo / pad1_hi. */
++static const struct { const char *name; unsigned mask; const char *defaults; } pad_bind_buttons[PAD_BIND_BUTTONS] = {
++    { "Up",    0x0010, "Up, W, Pad Up, Left Stick Up" },
++    { "Down",  0x0020, "Down, S, Pad Down, Left Stick Down" },
++    { "Left",  0x0040, "Left, A, Pad Left, Left Stick Left, Right Stick Left" },
++    { "Right", 0x0080, "Right, D, Pad Right, Left Stick Right, Right Stick Right" },
++    { "Start", 0x0008, "Return, Pad Start" },
++    { "A",     0x0004, "Z, Pad A" },
++    { "B",     0x0001, "X, Pad B" },
++    { "C",     0x0002, "C, Pad RB" },
++    { "X",     0x4000, "R, Pad X" },
++    { "Y",     0x2000, "T, Pad Y" },
++    { "Z",     0x1000, "Y, Pad LB" },
++    { "L",     0x0800, "Q, Pad LT" },
++    { "R",     0x8000, "E, Pad RT" },
++};
++
++static const struct { const char *name; pad_bind bind; } pad_bind_inputs[] = {
++    { "Pad A",     { PAD_BIND_BUTTON, SDL_CONTROLLER_BUTTON_A } },
++    { "Pad B",     { PAD_BIND_BUTTON, SDL_CONTROLLER_BUTTON_B } },
++    { "Pad X",     { PAD_BIND_BUTTON, SDL_CONTROLLER_BUTTON_X } },
++    { "Pad Y",     { PAD_BIND_BUTTON, SDL_CONTROLLER_BUTTON_Y } },
++    { "Pad LB",    { PAD_BIND_BUTTON, SDL_CONTROLLER_BUTTON_LEFTSHOULDER } },
++    { "Pad RB",    { PAD_BIND_BUTTON, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER } },
++    { "Pad LT",    { PAD_BIND_AXIS_POS, SDL_CONTROLLER_AXIS_TRIGGERLEFT } },
++    { "Pad RT",    { PAD_BIND_AXIS_POS, SDL_CONTROLLER_AXIS_TRIGGERRIGHT } },
++    { "Pad Start", { PAD_BIND_BUTTON, SDL_CONTROLLER_BUTTON_START } },
++    { "Pad Back",  { PAD_BIND_BUTTON, SDL_CONTROLLER_BUTTON_BACK } },
++    { "Pad L3",    { PAD_BIND_BUTTON, SDL_CONTROLLER_BUTTON_LEFTSTICK } },
++    { "Pad R3",    { PAD_BIND_BUTTON, SDL_CONTROLLER_BUTTON_RIGHTSTICK } },
++    { "Pad Up",    { PAD_BIND_BUTTON, SDL_CONTROLLER_BUTTON_DPAD_UP } },
++    { "Pad Down",  { PAD_BIND_BUTTON, SDL_CONTROLLER_BUTTON_DPAD_DOWN } },
++    { "Pad Left",  { PAD_BIND_BUTTON, SDL_CONTROLLER_BUTTON_DPAD_LEFT } },
++    { "Pad Right", { PAD_BIND_BUTTON, SDL_CONTROLLER_BUTTON_DPAD_RIGHT } },
++    { "Left Stick Up",     { PAD_BIND_AXIS_NEG, SDL_CONTROLLER_AXIS_LEFTY } },
++    { "Left Stick Down",   { PAD_BIND_AXIS_POS, SDL_CONTROLLER_AXIS_LEFTY } },
++    { "Left Stick Left",   { PAD_BIND_AXIS_NEG, SDL_CONTROLLER_AXIS_LEFTX } },
++    { "Left Stick Right",  { PAD_BIND_AXIS_POS, SDL_CONTROLLER_AXIS_LEFTX } },
++    { "Right Stick Up",    { PAD_BIND_AXIS_NEG, SDL_CONTROLLER_AXIS_RIGHTY } },
++    { "Right Stick Down",  { PAD_BIND_AXIS_POS, SDL_CONTROLLER_AXIS_RIGHTY } },
++    { "Right Stick Left",  { PAD_BIND_AXIS_NEG, SDL_CONTROLLER_AXIS_RIGHTX } },
++    { "Right Stick Right", { PAD_BIND_AXIS_POS, SDL_CONTROLLER_AXIS_RIGHTX } },
++};
++
++/* Cut the string at end, and drop spaces around it. */
++static char *pad_bind_trim(char *p, char *end)
++{
++    while (p < end && isspace((unsigned char)*p)) p++;
++    while (end > p && isspace((unsigned char)end[-1])) end--;
++    *end = 0;
++    return p;
++}
++
++/* Replaces one button's bindings with a comma-separated list. A list with no
++ * usable name leaves them alone, so a typo cannot take a button away. */
++static void pad_bindings_set(pad_bindings *b, int button, const char *list)
++{
++    char text[512];
++    char *p = text;
++    int n = 0, none = 0;
++    pad_bind out[PAD_BIND_MAX];
++    snprintf(text, sizeof text, "%s", list);
++    while (p) {
++        char *comma = strchr(p, ','), *name;
++        pad_bind bind = { PAD_BIND_KEY, SDL_SCANCODE_UNKNOWN };
++        size_t i;
++        name = pad_bind_trim(p, comma ? comma : p + strlen(p));
++        p = comma ? comma + 1 : NULL;
++        if (!*name) continue;
++        if (!SDL_strcasecmp(name, "None")) { none = 1; continue; }
++        for (i = 0; i < sizeof pad_bind_inputs / sizeof *pad_bind_inputs; i++)
++            if (!SDL_strcasecmp(name, pad_bind_inputs[i].name)) break;
++        if (i < sizeof pad_bind_inputs / sizeof *pad_bind_inputs) bind = pad_bind_inputs[i].bind;
++        else bind.code = SDL_GetScancodeFromName(name);
++        if (bind.kind == PAD_BIND_KEY && bind.code == SDL_SCANCODE_UNKNOWN) {
++            fprintf(stderr, "[controls] %s: no key or controller input is called \"%s\"\n",
++                    pad_bind_buttons[button].name, name);
++            continue;
++        }
++        if (n == PAD_BIND_MAX) {
++            fprintf(stderr, "[controls] %s: only the first %d are used\n",
++                    pad_bind_buttons[button].name, PAD_BIND_MAX);
++            break;
++        }
++        out[n++] = bind;
++    }
++    if (!n && !none) return;
++    memcpy(b->bind[button], out, (size_t)n * sizeof *out);
++    b->count[button] = n;
++}
++
++static void pad_bindings_load(pad_bindings *b, const char *path)
++{
++    char line[512];
++    int i, in_section = 0;
++    FILE *f;
++    for (i = 0; i < PAD_BIND_BUTTONS; i++) pad_bindings_set(b, i, pad_bind_buttons[i].defaults);
++    f = path && *path ? fopen(path, "r") : NULL;
++    if (!f) return;
++    while (fgets(line, sizeof line, f)) {
++        char *start = line, *eq, *key;
++        if (!strncmp(start, "\xef\xbb\xbf", 3)) start += 3;
++        start[strcspn(start, ";#\r\n")] = 0;
++        start = pad_bind_trim(start, start + strlen(start));
++        if (*start == '[') { in_section = !SDL_strcasecmp(start, "[Controls]"); continue; }
++        if (!in_section || !(eq = strchr(start, '='))) continue;
++        key = pad_bind_trim(start, eq);
++        for (i = 0; i < PAD_BIND_BUTTONS; i++)
++            if (!SDL_strcasecmp(key, pad_bind_buttons[i].name)) { pad_bindings_set(b, i, eq + 1); break; }
++        if (i == PAD_BIND_BUTTONS) fprintf(stderr, "[controls] no Saturn button is called \"%s\"\n", key);
++    }
++    fclose(f);
++}
++
++static int pad_bind_active(const pad_inputs_now *in, pad_bind bind, int analog)
++{
++    if (bind.kind == PAD_BIND_KEY) return in->keys && in->keys[bind.code];
++    if (bind.kind == PAD_BIND_BUTTON) return in->button[bind.code];
++    if (bind.code == SDL_CONTROLLER_AXIS_TRIGGERLEFT) return in->trigger[0];
++    if (bind.code == SDL_CONTROLLER_AXIS_TRIGGERRIGHT) return in->trigger[1];
++    /* A 3D Control Pad reports the left stick itself, apart from the D-pad. */
++    if (analog && (bind.code == SDL_CONTROLLER_AXIS_LEFTX || bind.code == SDL_CONTROLLER_AXIS_LEFTY)) return 0;
++    return bind.kind == PAD_BIND_AXIS_POS ? in->axis[bind.code] > PAD_BIND_DEADZONE
++                                          : in->axis[bind.code] < -PAD_BIND_DEADZONE;
++}
++
++/* The held Saturn buttons, lo | hi << 8. */
++static unsigned pad_bindings_held(const pad_bindings *b, const pad_inputs_now *in, int analog)
++{
++    unsigned held = 0;
++    int i, n;
++    for (i = 0; i < PAD_BIND_BUTTONS; i++)
++        for (n = 0; n < b->count[i]; n++)
++            if (pad_bind_active(in, b->bind[i][n], analog)) { held |= pad_bind_buttons[i].mask; break; }
++    return held;
++}
++
++#endif
+diff --git a/runner/src/window.c b/runner/src/window.c
+index 5484dc4..b45b70f 100644
+--- a/runner/src/window.c
++++ b/runner/src/window.c
+@@ -17,6 +17,7 @@
+ #include "disc.h"
+ #include "game_config.h"
+ #include "movie_replace.h"
++#include "pad_bindings.h"
+ #include <SDL2/SDL.h>
+ #include <SDL2/SDL_vulkan.h>
+ #include <stdio.h>
+@@ -134,6 +135,9 @@ static void compose(saturn *s)
+  *     Saturn  A B C   X Y Z   L  R    Start
+  *     Pad     A B RB  X Y LB  LT RT   Start
+  *
++ * The right stick also presses Left and Right. These are only the defaults: see
++ * pad_bindings.h for changing them in settings.ini.
++ *
+  * SATURN_PAD=0 ignores controllers entirely. */
+ static SDL_GameController *g_pad;
+ 
+@@ -176,66 +180,36 @@ static void pad_close(SDL_JoystickID which)
+     fprintf(stderr, "[pad] disconnected\n");
+ }
+ 
++static pad_bindings g_bindings;
++
+ static void poll_pad(saturn *s)
+ {
+-    const Uint8 *k = SDL_GetKeyboardState(NULL);
+-    uint8_t lo = 0, hi = 0;
+-
+-    if (k[SDL_SCANCODE_RIGHT] || k[SDL_SCANCODE_D]) lo |= 0x80;
+-    if (k[SDL_SCANCODE_LEFT]  || k[SDL_SCANCODE_A]) lo |= 0x40;
+-    if (k[SDL_SCANCODE_DOWN]  || k[SDL_SCANCODE_S]) lo |= 0x20;
+-    if (k[SDL_SCANCODE_UP]    || k[SDL_SCANCODE_W]) lo |= 0x10;
+-    if (k[SDL_SCANCODE_RETURN])                     lo |= 0x08;  /* Start */
+-    if (k[SDL_SCANCODE_Z])                          lo |= 0x04;  /* A     */
+-    if (k[SDL_SCANCODE_C])                          lo |= 0x02;  /* C     */
+-    if (k[SDL_SCANCODE_X])                          lo |= 0x01;  /* B     */
+-
+-    if (k[SDL_SCANCODE_E])                          hi |= 0x80;  /* R     */
+-    if (k[SDL_SCANCODE_R])                          hi |= 0x40;  /* X     */
+-    if (k[SDL_SCANCODE_T])                          hi |= 0x20;  /* Y     */
+-    if (k[SDL_SCANCODE_Y])                          hi |= 0x10;  /* Z     */
+-    if (k[SDL_SCANCODE_Q])                          hi |= 0x08;  /* L     */
++    static Uint8 trigger[2];
++    pad_inputs_now in = { .keys = SDL_GetKeyboardState(NULL) };
++    unsigned held;
++    int i;
+ 
+     /* Controller input is OR-ed onto the keyboard, so both stay live and a
+      * player can use either without a mode switch. */
+     if (g_pad) {
+-        #define BTN(b) SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_##b)
+-        /* In standard-pad mode the host stick remains a D-pad convenience.
+-         * A 3D Control Pad reports the stick as full-range X/Y and keeps its
+-         * physical D-pad separate, matching the real peripheral. */
+-        Sint16 ax = SDL_GameControllerGetAxis(g_pad, SDL_CONTROLLER_AXIS_LEFTX);
+-        Sint16 ay = SDL_GameControllerGetAxis(g_pad, SDL_CONTROLLER_AXIS_LEFTY);
+-        Sint16 al = SDL_GameControllerGetAxis(g_pad, SDL_CONTROLLER_AXIS_TRIGGERLEFT);
+-        Sint16 ar = SDL_GameControllerGetAxis(g_pad, SDL_CONTROLLER_AXIS_TRIGGERRIGHT);
+-        const Sint16 dead = 8000;
+-
+-        if (BTN(DPAD_RIGHT) || (!s->pad1_analog && ax >  dead)) lo |= 0x80;
+-        if (BTN(DPAD_LEFT)  || (!s->pad1_analog && ax < -dead)) lo |= 0x40;
+-        if (BTN(DPAD_DOWN)  || (!s->pad1_analog && ay >  dead)) lo |= 0x20;
+-        if (BTN(DPAD_UP)    || (!s->pad1_analog && ay < -dead)) lo |= 0x10;
+-        if (BTN(START))                    lo |= 0x08;
+-        if (BTN(A))                        lo |= 0x04;   /* Saturn A */
+-        if (BTN(RIGHTSHOULDER))            lo |= 0x02;   /* Saturn C */
+-        if (BTN(B))                        lo |= 0x01;   /* Saturn B */
+-
+-        if (BTN(X))                        hi |= 0x40;   /* Saturn X */
+-        if (BTN(Y))                        hi |= 0x20;   /* Saturn Y */
+-        if (BTN(LEFTSHOULDER))             hi |= 0x10;   /* Saturn Z */
+-        s->pad1_x = signed_axis_byte(ax);
+-        s->pad1_y = signed_axis_byte(ay);
+-        s->pad1_l = trigger_axis_byte(al);
+-        s->pad1_r = trigger_axis_byte(ar);
++        for (i = 0; i < SDL_CONTROLLER_BUTTON_MAX; i++)
++            in.button[i] = SDL_GameControllerGetButton(g_pad, (SDL_GameControllerButton)i);
++        for (i = 0; i < SDL_CONTROLLER_AXIS_MAX; i++)
++            in.axis[i] = SDL_GameControllerGetAxis(g_pad, (SDL_GameControllerAxis)i);
++        s->pad1_x = signed_axis_byte(in.axis[SDL_CONTROLLER_AXIS_LEFTX]);
++        s->pad1_y = signed_axis_byte(in.axis[SDL_CONTROLLER_AXIS_LEFTY]);
++        s->pad1_l = trigger_axis_byte(in.axis[SDL_CONTROLLER_AXIS_TRIGGERLEFT]);
++        s->pad1_r = trigger_axis_byte(in.axis[SDL_CONTROLLER_AXIS_TRIGGERRIGHT]);
+         /* The real 3D pad's analog-to-digital trigger hysteresis switches on
+          * at 145 and off at 85. Preserve the prior state in between. */
+-        if (s->pad1_l >= 145 || (s->pad1_l > 85 && (s->pad1_hi & 0x08)))
+-            hi |= 0x08;
+-        if (s->pad1_r >= 145 || (s->pad1_r > 85 && (s->pad1_hi & 0x80)))
+-            hi |= 0x80;
+-        #undef BTN
++        trigger[0] = s->pad1_l >= 145 || (s->pad1_l > 85 && trigger[0]);
++        trigger[1] = s->pad1_r >= 145 || (s->pad1_r > 85 && trigger[1]);
++        memcpy(in.trigger, trigger, sizeof trigger);
+     }
+ 
+-    s->pad1_lo = lo;
+-    s->pad1_hi = hi;
++    held = pad_bindings_held(&g_bindings, &in, s->pad1_analog);
++    s->pad1_lo = (uint8_t)held;
++    s->pad1_hi = (uint8_t)(held >> 8);
+ }
+ 
+ static void display_size(saturn *s, int *w, int *h)
+@@ -691,6 +665,7 @@ int main(int argc, char **argv)
+             override_path && *override_path ? "" : "settings.ini");
+         if (base) SDL_free(base);
+         saturn_settings_load(&settings, settings_path);
++        pad_bindings_load(&g_bindings, settings_path);
+         {
+             /* Cleaned-up movies from setup: SATURN_MOVIES, else <exe dir>/../movies.
+              * "Movies=0" under [Video] in settings.ini keeps the game's own decode. */
+diff --git a/tests/pad_bindings.c b/tests/pad_bindings.c
+new file mode 100644
+index 0000000..b6a8cda
+--- /dev/null
++++ b/tests/pad_bindings.c
+@@ -0,0 +1,70 @@
++/* Default mapping must equal the fixed one it replaced, plus Left/Right on the
++ * right stick; [Controls] in settings.ini overrides it button by button.
++ * gcc -std=c11 -DSDL_MAIN_HANDLED -Irunner/include -o tests/pad_bindings.exe tests/pad_bindings.c runner/src/runtime_settings.c -lSDL2 */
++#include "pad_bindings.h"
++#include "runtime_settings.h"
++#include <stdlib.h>
++static unsigned checks,failures;
++#define CHECK(c) do {checks++;if(!(c)){fprintf(stderr,"FAIL line %d: %s\n",__LINE__,#c);failures++;}}while(0)
++static Uint8 keys[SDL_NUM_SCANCODES];
++static pad_bindings b;
++static pad_inputs_now in;
++static unsigned key(int sc,int analog){memset(keys,0,sizeof keys);memset(&in,0,sizeof in);in.keys=keys;keys[sc]=1;return pad_bindings_held(&b,&in,analog);}
++static unsigned button(int n){memset(&in,0,sizeof in);in.button[n]=1;return pad_bindings_held(&b,&in,0);}
++static unsigned axis(int n,int v,int analog){memset(&in,0,sizeof in);in.axis[n]=(Sint16)v;return pad_bindings_held(&b,&in,analog);}
++static void fixture(const char *path,const char *text){FILE *f=fopen(path,"wb");CHECK(f!=NULL);if(f){fputs(text,f);fclose(f);}}
++int main(int argc,char **argv) {
++    (void)argc;(void)argv;
++    static const struct {int sc;unsigned mask;} old_keys[]={
++        {SDL_SCANCODE_RIGHT,0x80},{SDL_SCANCODE_D,0x80},{SDL_SCANCODE_LEFT,0x40},{SDL_SCANCODE_A,0x40},
++        {SDL_SCANCODE_DOWN,0x20},{SDL_SCANCODE_S,0x20},{SDL_SCANCODE_UP,0x10},{SDL_SCANCODE_W,0x10},
++        {SDL_SCANCODE_RETURN,0x08},{SDL_SCANCODE_Z,0x04},{SDL_SCANCODE_C,0x02},{SDL_SCANCODE_X,0x01},
++        {SDL_SCANCODE_E,0x8000},{SDL_SCANCODE_R,0x4000},{SDL_SCANCODE_T,0x2000},{SDL_SCANCODE_Y,0x1000},{SDL_SCANCODE_Q,0x0800}};
++    static const unsigned old_buttons[SDL_CONTROLLER_BUTTON_MAX]={
++        [SDL_CONTROLLER_BUTTON_DPAD_RIGHT]=0x80,[SDL_CONTROLLER_BUTTON_DPAD_LEFT]=0x40,
++        [SDL_CONTROLLER_BUTTON_DPAD_DOWN]=0x20,[SDL_CONTROLLER_BUTTON_DPAD_UP]=0x10,[SDL_CONTROLLER_BUTTON_START]=0x08,
++        [SDL_CONTROLLER_BUTTON_A]=0x04,[SDL_CONTROLLER_BUTTON_RIGHTSHOULDER]=0x02,[SDL_CONTROLLER_BUTTON_B]=0x01,
++        [SDL_CONTROLLER_BUTTON_X]=0x4000,[SDL_CONTROLLER_BUTTON_Y]=0x2000,[SDL_CONTROLLER_BUTTON_LEFTSHOULDER]=0x1000};
++    const char *path="out/pad-bindings-test.ini";
++    remove(path);
++    pad_bindings_load(&b,path);
++    for(int sc=1;sc<SDL_NUM_SCANCODES;sc++) {
++        unsigned want=0;
++        for(size_t i=0;i<sizeof old_keys/sizeof *old_keys;i++)if(old_keys[i].sc==sc)want=old_keys[i].mask;
++        CHECK(key(sc,0)==want);CHECK(key(sc,1)==want);
++    }
++    for(int i=0;i<SDL_CONTROLLER_BUTTON_MAX;i++)CHECK(button(i)==old_buttons[i]);
++    CHECK(axis(SDL_CONTROLLER_AXIS_LEFTX,8000,0)==0&&axis(SDL_CONTROLLER_AXIS_LEFTX,8001,0)==0x80);
++    CHECK(axis(SDL_CONTROLLER_AXIS_LEFTX,-8001,0)==0x40&&axis(SDL_CONTROLLER_AXIS_LEFTX,-8001,1)==0);
++    CHECK(axis(SDL_CONTROLLER_AXIS_LEFTY,30000,0)==0x20&&axis(SDL_CONTROLLER_AXIS_LEFTY,-32768,0)==0x10);
++    CHECK(axis(SDL_CONTROLLER_AXIS_RIGHTX,-20000,0)==0x40&&axis(SDL_CONTROLLER_AXIS_RIGHTX,20000,0)==0x80);
++    CHECK(axis(SDL_CONTROLLER_AXIS_RIGHTX,20000,1)==0x80&&axis(SDL_CONTROLLER_AXIS_RIGHTY,20000,0)==0);
++    memset(&in,0,sizeof in);in.trigger[0]=1;CHECK(pad_bindings_held(&b,&in,0)==0x0800);
++    memset(&in,0,sizeof in);in.trigger[1]=1;CHECK(pad_bindings_held(&b,&in,0)==0x8000);
++
++    /* Another section's keys must not count, a typo keeps the defaults, None unbinds. */
++    fixture(path,"\xef\xbb\xbf[Video]\r\nX=5\r\n[controls]\r\nl = Left Shift , pad lb ; comment\r\nR=right stick right\r\nC=Nonsense\r\nB=None\r\nStart=Bogus, Keypad Enter\r\n[Audio]\r\nVolume=43\r\nA=5\r\n");
++    pad_bindings_load(&b,path);
++    CHECK(key(SDL_SCANCODE_LSHIFT,0)==0x0800&&key(SDL_SCANCODE_Q,0)==0&&button(SDL_CONTROLLER_BUTTON_LEFTSHOULDER)==0x1800);
++    CHECK(axis(SDL_CONTROLLER_AXIS_RIGHTX,-20000,0)==0x40&&axis(SDL_CONTROLLER_AXIS_RIGHTX,20000,0)==0x8080&&key(SDL_SCANCODE_E,0)==0);
++    CHECK(key(SDL_SCANCODE_C,0)==0x02&&key(SDL_SCANCODE_X,0)==0&&key(SDL_SCANCODE_R,0)==0x4000&&key(SDL_SCANCODE_Z,0)==0x04);
++    CHECK(key(SDL_SCANCODE_KP_ENTER,0)==0x08&&key(SDL_SCANCODE_RETURN,0)==0);
++
++    /* The README's example: left stick sidesteps, right stick turns. */
++    fixture(path,"[Controls]\nLeft = Left, A, Pad Left, Right Stick Left\nRight = Right, D, Pad Right, Right Stick Right\nL = Q, Pad LT, Left Stick Left\nR = E, Pad RT, Left Stick Right\n");
++    pad_bindings_load(&b,path);
++    CHECK(axis(SDL_CONTROLLER_AXIS_LEFTX,-20000,0)==0x0800&&axis(SDL_CONTROLLER_AXIS_LEFTX,20000,0)==0x8000);
++    CHECK(axis(SDL_CONTROLLER_AXIS_RIGHTX,-20000,0)==0x40&&axis(SDL_CONTROLLER_AXIS_RIGHTX,20000,0)==0x80);
++    CHECK(axis(SDL_CONTROLLER_AXIS_LEFTY,-20000,0)==0x10&&button(SDL_CONTROLLER_BUTTON_DPAD_LEFT)==0x40);
++
++    fixture(path,"\xef\xbb\xbf[Video]\r\nX=5\r\n[controls]\r\nl = Left Shift , pad lb ; comment\r\nR=right stick right\r\nC=Nonsense\r\nB=None\r\nStart=Bogus, Keypad Enter\r\n[Audio]\r\nVolume=43\r\nA=5\r\n");
++    /* Saving from the F1 menu rewrites the file; the section must survive. */
++    saturn_runtime_settings s;
++    CHECK(saturn_settings_load(&s,path)&&s.volume==43);
++    s.volume=50;CHECK(saturn_settings_save(&s,path));
++    pad_bindings_load(&b,path);
++    CHECK(key(SDL_SCANCODE_LSHIFT,0)==0x0800&&key(SDL_SCANCODE_X,0)==0&&key(SDL_SCANCODE_KP_ENTER,0)==0x08);
++    remove(path);
++    fprintf(stderr,"pad bindings: %u checks, %u failures\n",checks,failures);
++    return failures?1:0;
++}
