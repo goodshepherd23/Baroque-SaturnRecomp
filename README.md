@@ -323,11 +323,9 @@ Data folder (%LOCALAPPDATA%\Baroque-SaturnRecomp)
   power-restore.txt    only while a power-mode restore is pending
 ```
 
-On Linux the data folder is `recompdata` inside RecompLauncher's game folder, except
-your saves: those are in the Proton prefix, at
-`AppData/Local/Baroque-SaturnRecomp/game/backup.bin`, so RecompLauncher can carry them
-between a Windows PC and a Linux one. When you run `prepare-linux.sh` by hand, everything
-is in the app folder.
+Started from RecompLauncher, on Windows and on Linux, the data folder is `recompdata` inside the
+game's folder, your saves too, so RecompLauncher can carry them between a Windows PC and a Linux
+one. When you run `prepare-linux.sh` by hand, everything is in the app folder.
 
 **Backing up:** copy `game\backup.bin` from the data folder. To restore, quit
 the game and put it back in the same place.
@@ -372,8 +370,18 @@ the game. They call the same `kit\setup.ps1` as `Baroque.exe`. The Linux downloa
 
 The launcher's game page also shows the options from `settings.ini`: window mode, internal
 resolution (1x to 8x), texture filtering, FXAA, model smoothing, widescreen, frame interpolation,
-volume, mute and the audio buffer. It edits the same file F1 does, in the data folder (or beside
-`Baroque.exe` with `portable.txt`), so both always agree.
+volume, mute and the audio buffer. It edits the same file F1 does, in the data folder, so both
+always agree.
+
+Started from RecompLauncher, the data folder is the game's own `recompdata` folder inside its
+install folder (the launcher passes it as `RECOMPLAUNCHER_DATA`), even with `portable.txt`. The
+launcher moves, backs up and uninstalls it along with the game. Nothing is moved there from
+`%LOCALAPPDATA%\Baroque-SaturnRecomp` or the app folder, and those are left as they are: if you
+played from RecompLauncher before, quit the game and copy your files (at least `game\backup.bin`
+and `settings.ini`) from `%LOCALAPPDATA%\Baroque-SaturnRecomp` into `recompdata` by hand, or
+restore your saves from the launcher's backups. On Linux, v0.1.13 to v0.1.15 kept the saves in the Proton
+prefix, at `AppData/Local/Baroque-SaturnRecomp/game/backup.bin`: copy that file to
+`recompdata/game/backup.bin`, or restore it the same way. Started without RecompLauncher, nothing changes.
 
 ## Antivirus warnings
 

@@ -4,10 +4,10 @@
  * %LOCALAPPDATA%\Baroque-SaturnRecomp, outside the app folder, so a launcher
  * update that replaces the app folder cannot wipe them. A file named
  * portable.txt beside Baroque.exe keeps everything in the app folder instead.
- * On Linux, RecompLauncher's setup (prepare-linux.sh) puts it in the folder
- * named by RECOMPLAUNCHER_DATA, which is used once that setup has run there.
- * Only the saves stay in %LOCALAPPDATA% (the Proton prefix's), so that one
- * place holds them on both systems and RecompLauncher can carry them across.
+ * Started by RecompLauncher (RECOMPLAUNCHER_DATA set), everything goes in that
+ * folder, on Windows and on Linux, the saves too: one place holds them on both
+ * systems, so RecompLauncher can carry them across. It wins over portable.txt,
+ * and nothing is moved there from the other places.
  *
  * 0. Moves what v0.1.1 and older kept in the app folder to the data folder,
  *    never replacing anything already there.
@@ -55,6 +55,7 @@
 static wchar_t root[PATHMAX];   /* app folder: Baroque.exe, kit\ */
 static wchar_t data[PATHMAX];   /* data folder: game\, bios\, settings.ini, runtime\, tools\, build\ */
 static int quiet;
+static int launcher_data;       /* data comes from RECOMPLAUNCHER_DATA */
 
 static void path(wchar_t *out, const wchar_t *rel) { swprintf(out, PATHMAX, L"%ls\\%ls", data, rel); }
 static int is_file(const wchar_t *p) { return GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES; }
@@ -70,12 +71,13 @@ static void note(const wchar_t *msg) {   /* appends to launcher.log in the data 
 static void fail(const wchar_t *msg) { note(msg); if (!quiet) MessageBoxW(NULL, msg, L"Baroque", MB_ICONERROR); }
 
 /* ---------------------------------------------------------- data folder */
-static int linux_data;   /* data is RecompLauncher's folder */
-
 static void find_data(void) {
     wchar_t p[PATHMAX], local[PATHMAX];
-    DWORD d = GetEnvironmentVariableW(L"RECOMPLAUNCHER_DATA", data, PATHMAX);
-    if (d && d < PATHMAX && exists(L"game\\game.toml")) { linux_data = 1; return; }
+    /* RecompLauncher passes the game's own data folder; it wins over portable.txt. */
+    DWORD l = GetEnvironmentVariableW(L"RECOMPLAUNCHER_DATA", data, PATHMAX);
+    if (l && l < PATHMAX) {
+        launcher_data = 1; CreateDirectoryW(data, NULL); return;
+    }
     swprintf(p, PATHMAX, L"%ls\\portable.txt", root);
     DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", local, PATHMAX);
     if (is_file(p) || !n || n >= PATHMAX) { wcscpy(data, root); return; }
@@ -91,7 +93,7 @@ static void migrate(void) {
         L"game\\backup.bin", L"game\\cheats.txt", L"game\\console.bin", L"game\\game.toml",
         L"settings.ini", L"bios\\saturn.bin", L"power-restore.txt", L"tools", L"build", L"runtime" };
     static wchar_t from[PATHMAX], to[PATHMAX], parent[PATHMAX], msg[2 * PATHMAX + 128];
-    if (!_wcsicmp(root, data)) return;
+    if (launcher_data || !_wcsicmp(root, data)) return;
     for (size_t i = 0; i < sizeof items / sizeof *items; i++) {
         swprintf(from, PATHMAX, L"%ls\\%ls", root, items[i]); path(to, items[i]);
         DWORD a = GetFileAttributesW(from);
@@ -349,17 +351,6 @@ static int play(void) {
     }
     SetEnvironmentVariableW(L"SATURN_SETTINGS_FILE", settings);
     SetEnvironmentVariableW(L"SATURN_SMPCFILE", L"console.bin");
-    {
-        wchar_t local[PATHMAX], save[PATHMAX], old[PATHMAX];
-        DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", local, PATHMAX);
-        if (linux_data && n && n < PATHMAX) {
-            swprintf(save, PATHMAX, L"%ls\\Baroque-SaturnRecomp", local); CreateDirectoryW(save, NULL);
-            wcscat(save, L"\\game"); CreateDirectoryW(save, NULL);
-            wcscat(save, L"\\backup.bin"); path(old, L"game\\backup.bin");
-            if (is_file(old)) MoveFileExW(old, save, MOVEFILE_COPY_ALLOWED);   /* never over a save */
-            SetEnvironmentVariableW(L"SATURN_BUPFILE", save);
-        }
-    }
     /* A deeper sound lead than the runtime's 1024 frames rides out the boot
      * logo's slow fields without crackling, for ~23 ms more audio latency. */
     {
