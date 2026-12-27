@@ -3,3 +3,12 @@ kit/libchdr.sha256 text eol=lf
 *.sh text eol=lf
 *.py text eol=lf
 *.gcda binary
+# Ship these with the same bytes wherever the release is built (as in v0.1.15).
+*.ps1 text eol=crlf
+*.cmd text eol=crlf
+/kit/game/cheats.txt text eol=crlf
+/kit/game/game.toml.in text eol=crlf
+/kit/game/settings.ini -text
+/recomplauncher.json text eol=crlf
+/README.md text eol=crlf
+/LICENSE text eol=crlf

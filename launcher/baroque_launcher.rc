@@ -1,0 +1,40 @@
+/* Identifies Baroque.exe in Explorer, Task Manager and antivirus reports.
+ * tools\package.ps1 passes REL_MAJOR, REL_MINOR and REL_PATCH from kit\kit-version.txt. */
+#include <winuser.h>
+#include <winver.h>
+
+#define STR_(x) #x
+#define STR(x) STR_(x)
+#define VERSION_TEXT STR(REL_MAJOR) "." STR(REL_MINOR) "." STR(REL_PATCH)
+
+CREATEPROCESS_MANIFEST_RESOURCE_ID RT_MANIFEST "baroque_launcher.manifest"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION    REL_MAJOR,REL_MINOR,REL_PATCH,0
+PRODUCTVERSION REL_MAJOR,REL_MINOR,REL_PATCH,0
+FILEFLAGSMASK  VS_FFI_FILEFLAGSMASK
+FILEFLAGS      0
+FILEOS         VOS_NT_WINDOWS32
+FILETYPE       VFT_APP
+FILESUBTYPE    VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName",      "goodshepherd23"
+            VALUE "FileDescription",  "Baroque (SaturnRecomp) setup and launcher"
+            VALUE "FileVersion",      VERSION_TEXT
+            VALUE "InternalName",     "Baroque"
+            VALUE "LegalCopyright",   "Copyright (c) 2026 goodshepherd23. MIT License."
+            VALUE "OriginalFilename", "Baroque.exe"
+            VALUE "ProductName",      "Baroque-SaturnRecomp"
+            VALUE "ProductVersion",   VERSION_TEXT
+            VALUE "Comments",         "https://github.com/goodshepherd23/Baroque-SaturnRecomp"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 0x04B0
+    END
+END

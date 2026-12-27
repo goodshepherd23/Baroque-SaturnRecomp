@@ -34,7 +34,7 @@
 #include <wchar.h>
 
 /* -DKIT_VER=0.1.0 -DRUNTIME_VER=0.1.0 (bare tokens, so no shell quoting is
- * involved). RUNTIME_VER only changes when the patched runtime does, so a
+ * involved). KIT_VER is the release. RUNTIME_VER only changes when the patched runtime does, so a
  * launcher-only update does not trigger a rebuild. */
 #define KIT_STR_(x) #x
 #define KIT_STR(x) KIT_STR_(x)
@@ -377,15 +377,15 @@ static int play(void) {
         si.dwFlags = STARTF_USESTDHANDLES; si.hStdOutput = out; si.hStdError = out; si.hStdInput = in;
     }
     swprintf(cmd, PATHMAX, L"\"%ls\" game.toml", exe);
-    BOOL ok = CreateProcessW(exe, cmd, NULL, NULL, TRUE, CREATE_NO_WINDOW | CREATE_SUSPENDED, NULL, dir, &si, &pi);
+    BOOL ok = CreateProcessW(exe, cmd, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, dir, &si, &pi);
     if (out != INVALID_HANDLE_VALUE) CloseHandle(out);
     if (in != INVALID_HANDLE_VALUE) CloseHandle(in);
     if (!ok) { fail(L"The game could not start. Run Baroque.exe --rebuild to rebuild it."); return 1; }
 
-    place_on_fast_cores(pi.hProcess);
-    if (!quiet) boost_power();
+    CloseHandle(pi.hThread);
+    place_on_fast_cores(pi.hProcess);   /* first: the runtime picks its own priority once its window is open */
     AllowSetForegroundWindow(pi.dwProcessId);   /* let the game window take keyboard focus */
-    ResumeThread(pi.hThread); CloseHandle(pi.hThread);
+    if (!quiet) boost_power();   /* last: it waits for powercfg, and the game is already running */
     while (WaitForSingleObject(pi.hProcess, 2000) == WAIT_TIMEOUT) if (!quiet) boost_power();   /* follows plug/unplug */
 
     DWORD code = 1; GetExitCodeProcess(pi.hProcess, &code); CloseHandle(pi.hProcess);
