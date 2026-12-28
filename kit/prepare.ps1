@@ -7,7 +7,7 @@ param(
     [Parameter(Mandatory = $true)][string]$Install
 )
 $ErrorActionPreference = 'Stop'
-function Progress($p, $t) { Write-Host ("progress {0} {1}" -f $p, $t) }
+function Progress($p, $t) { Write-Host "progress $p $t" }
 function Fail($m) { [Console]::Error.WriteLine($m); exit 1 }
 
 # RecompLauncher passes the game's data folder ({install}\recompdata); Baroque.exe uses it too.
@@ -35,7 +35,7 @@ switch ([IO.Path]::GetExtension($Disc).ToLowerInvariant()) {
 }
 
 Progress 0.1 'Setting up and building the runtime (this takes a while the first time)'
-& powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Install 'kit\setup.ps1') -Root $Install -Data $Data -Disc $sheet -Bios $Bios
+& powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Install 'kit\setup.ps1') -Root $Install -Data $Data -Disc $sheet -Bios $Bios -LauncherProgress
 if ($LASTEXITCODE -ne 0) { Fail "Setup failed (exit $LASTEXITCODE). See setup.log in $Data." }
 Progress 1 'Ready'
 exit 0
