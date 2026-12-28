@@ -158,8 +158,9 @@ the HUD still update at the game's own rate.
 Before v0.1.6 this setting did almost nothing in the dungeon: it repeated each
 game frame, which only made camera motion look blurrier. Before v0.1.7 turning
 still froze between the four compass directions; turning is now interpolated
-too. If something cannot be paired up safely, that part of the picture holds
-still for one game frame rather than risk a torn seam.
+too. Before v0.1.20 one polygon that could not be paired up held everything
+connected to it still, often half the room, so the picture seemed to stutter and
+jump. Now such a polygon moves along with the surface around it.
 
 **Jitter.** The Saturn draws polygons with whole-pixel corners, and Baroque rounds
 every corner on its own each frame, so distant blocks shake slightly and their
@@ -264,6 +265,10 @@ are in `kit\patches`. Those from before v0.1.12 were offered back to the author 
 - **Less jitter while walking.** Near and far surfaces move differently, so each
   face is now predicted from the flat patch of faces around it; corners shared by
   several faces keep one value (`0008-walk-stabilisation.patch`).
+- **No more frozen or stretched parts in between frames** (`0013-smoother-interpolation.patch`).
+  Every corner that polygons share gets one path, unpaired polygons follow their neighbours, and
+  only a polygon with no usable path holds still. On a recorded walk, polygons kept moving went
+  from 59% to 99.7%. Triangles with sub-pixel corners no longer spill over the area around them.
 - **`.chd` disc images** (`0003-chd-disc-support.patch`). The disc layer reads a MAME CD
   `.chd` through [libchdr](https://github.com/rtissera/libchdr) (BSD-3-Clause, pinned in
   `kit\libchdr.sha256`) as if it were one BIN, so `.cue`/`.bin` and `.iso` behave exactly as
@@ -398,7 +403,7 @@ prefix, at `AppData/Local/Baroque-SaturnRecomp/game/backup.bin`: copy that file 
 From v0.1.16, releases are built by GitHub Actions from this repository's source
 (`.github/workflows/release.yml`). To check that your download is one of those builds:
 
-`gh attestation verify Baroque-SaturnRecomp-v0.1.19-windows-x64.zip --repo goodshepherd23/Baroque-SaturnRecomp`
+`gh attestation verify Baroque-SaturnRecomp-v0.1.20-windows-x64.zip --repo goodshepherd23/Baroque-SaturnRecomp`
 
 ## Legal
 
