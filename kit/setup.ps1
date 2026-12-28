@@ -14,7 +14,8 @@ param(
     [string]$Data,
     [string]$Disc,
     [string]$Bios,
-    [switch]$Rebuild
+    [switch]$Rebuild,
+    [switch]$LauncherProgress   # prepare.ps1: also print RecompLauncher's "progress <0-1> <text>" lines
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'   # Invoke-WebRequest crawls with a progress bar on PowerShell 5.1
@@ -50,6 +51,8 @@ New-Item -ItemType Directory -Force -Path $tools, $build, $runtime, $game, "$Dat
 Start-Transcript -LiteralPath "$Data\setup.log" -Force | Out-Null
 
 function Step([string]$m) { Write-Host ''; Write-Host "== $m" -ForegroundColor Cyan }
+# How far along setup is, for RecompLauncher. ("$at" always writes a decimal point; -f would follow the PC's language.)
+function Progress([double]$at, [string]$m) { if ($LauncherProgress) { Write-Host "progress $at $m" } }
 # Native tools write warnings to stderr (MSYS2 complains about some time zones);
 # under 'Stop', PowerShell 5.1 would turn those into fatal errors.
 function Native([scriptblock]$b) { $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'; try { & $b } finally { $ErrorActionPreference = $old } }
@@ -200,6 +203,7 @@ function Invoke-Movies {
         }
         if (-not (Test-Path -LiteralPath $bash)) { Write-Host 'No build tools here; the game shows its own movies.' -ForegroundColor Yellow; return }
         Step 'Cleaning up the movies (MPEG-1, a couple of minutes the first time, about 200 MB)'
+        Progress 0.85 'Cleaning up the movies'
         $ffmpeg = "$mingw\ffmpeg.exe"; $python = "$mingw\python.exe"
         $ffMarker = "$tools\.packages-movies"
         if (-not (Test-Path -LiteralPath $ffmpeg) -or -not (Test-Path -LiteralPath $python) -or (Read-Marker $ffMarker) -ne $MoviePackages) {
@@ -284,16 +288,29 @@ if (-not (Test-Path -LiteralPath "$mingw\gcc.exe") -or -not (Test-Path -LiteralP
     if (-not (Test-Path -LiteralPath $bash)) {
         $sfx = "$tools\msys2-base.sfx.exe"
         Write-Host 'Downloading MSYS2 2026-09-27...'
+        Progress 0.1 'Downloading the build tools'
         Invoke-WebRequest $MsysUrl -OutFile $sfx -UseBasicParsing
         if ((Get-FileHash -LiteralPath $sfx -Algorithm SHA256).Hash -ne $MsysSha256) { Remove-Item -LiteralPath $sfx; Fail 'MSYS2 download failed its checksum.' }
+        Progress 0.13 'Unpacking the build tools'
         Native { & $sfx -y "-o$tools" | Out-Null }
         Remove-Item -LiteralPath $sfx
         if (-not (Test-Path -LiteralPath $bash)) { Fail 'MSYS2 did not extract.' }
     }
     Write-Host 'Installing the compiler and libraries (this is the slow part)...'
-    Native { & $bash -lc 'true' 2>&1 | Out-Null }
+    # On its first start MSYS2 makes its package keyring, then asks a public key server to refresh each key, with no
+    # time limit: a server that accepts the connection and stays silent held setup here for good. The keys that come
+    # with MSYS2, and later with its keyring package, are enough to check the packages, so leave the refresh out.
+    $keyPost = "$msys\etc\post-install\07-pacman-key.post"
+    if (Test-Path -LiteralPath $keyPost) {
+        $post = [IO.File]::ReadAllText($keyPost)
+        [IO.File]::WriteAllText($keyPost, ($post -replace '(?m)^[^\n]*pacman-key --refresh-keys[^\n]*\n', ''))
+    }
+    Progress 0.18 'Starting the build tools for the first time'
+    Native { & $bash -lc 'true' 2>&1 | ForEach-Object { "$_" } }
+    Progress 0.2 'Updating the build tools (download)'
     Native { & $bash -lc 'pacman -Syu --noconfirm' 2>&1 | Out-Null }
     Native { & $bash -lc 'pacman -Syu --noconfirm' 2>&1 | Out-Null }
+    Progress 0.3 'Installing the compiler (large download, the slowest part)'
     Native { & $bash -lc "pacman -S --needed --noconfirm $Packages" 2>&1 | Select-Object -Last 3 | ForEach-Object { "$_" } }
     foreach ($exe in 'gcc.exe', 'glslc.exe', 'SDL2.dll') { if (-not (Test-Path -LiteralPath "$mingw\$exe")) { Fail "The build tools are missing $exe." } }
     Set-Content -LiteralPath $marker -Value $Packages
@@ -301,6 +318,7 @@ if (-not (Test-Path -LiteralPath "$mingw\gcc.exe") -or -not (Test-Path -LiteralP
 
 # ---------------------------------------------------------------- source
 Step "SaturnRecomp source ($($SaturnCommit.Substring(0, 7)), from github.com/sonsegajp/SaturnRecomp)"
+Progress 0.55 'Downloading the runtime source'
 $zip = "$build\SaturnRecomp.zip"
 $tmp = "$build\extract"
 Write-Host 'Downloading...'
@@ -379,6 +397,7 @@ if ($isChd) { Test-ChdIsBaroque $chk }
 
 # ---------------------------------------------------------------- build
 Step 'Building the runtime (a few minutes)'
+Progress 0.6 'Building the runtime'
 $env:PATH = "$mingw;$env:PATH"
 $env:SATURN_MINGW_BIN = $mingw
 foreach ($s in 'vdp1.comp', 'vdp2.comp', 'postprocess.comp', 'game_overlay.vert', 'game_overlay.frag') {
