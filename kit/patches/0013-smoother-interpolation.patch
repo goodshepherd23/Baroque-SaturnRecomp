@@ -1,0 +1,618 @@
+diff --git a/runner/include/geometry_interp.h b/runner/include/geometry_interp.h
+index 03d6462..474dd4f 100644
+--- a/runner/include/geometry_interp.h
++++ b/runner/include/geometry_interp.h
+@@ -106,6 +106,29 @@ static inline int geometry_pair_valid(const saturn_vk_vdp1_op *old,
+     }
+     return 1;
+ }
++/* A history built from shared corners is right by construction at its seams, so
++ * it only has to stay drawable: the face keeps its orientation and most of its
++ * area on the way, and no corner bends inward by more than about a pixel and a
++ * half, which is what whole-pixel rounding does to a thin face anyway. */
++static inline int geometry_path_drawable(const float *old,const saturn_vk_vdp1_op *cur) {
++    double p[8],d[8],area[3]={0,0,0};
++    for(unsigned k=0;k<8;k++){p[k]=old[k];d[k]=(double)cur->xy[k]-p[k];if(!isfinite(p[k]))return 0;}
++    for(unsigned k=0;k<4;k++) {
++        unsigned j=(k+1)&3;
++        area[0]+=p[k*2]*p[j*2+1]-p[j*2]*p[k*2+1];
++        area[1]+=p[k*2]*d[j*2+1]+d[k*2]*p[j*2+1]-p[j*2]*d[k*2+1]-d[j*2]*p[k*2+1];
++        area[2]+=d[k*2]*d[j*2+1]-d[j*2]*d[k*2+1];
++    }
++    double end=area[0]+area[1]+area[2],sign=end<0?-1:1;
++    if(geometry_quadratic_min(sign*area[0],sign*area[1],sign*area[2])<fmin(1.0,0.25*sign*end))return 0;
++    for(unsigned a=0;a<4;a++) {
++        unsigned b=(a+1)&3,c=(a+2)&3;
++        double l0=hypot(p[c*2]-p[a*2],p[c*2+1]-p[a*2+1]);
++        double l1=hypot(p[c*2]+d[c*2]-p[a*2]-d[a*2],p[c*2+1]+d[c*2+1]-p[a*2+1]-d[a*2+1]);
++        if(geometry_cross_min(p,d,a,b,c,sign)<-1.5*fmax(1.0,fmax(l0,l1)))return 0;
++    }
++    return 1;
++}
+ /* Identity + nearest position, with a mutual unique match. List position is
+  * never an identity and equal/near-equal alternatives are deliberately held. */
+ static inline int geometry_nearest(const saturn_vk_vdp1_op *a,const saturn_vk_vdp1_op *list,unsigned n) {
+@@ -297,7 +320,8 @@ static inline int geometry_history_apply(const saturn_vk_vdp1_op *cur,const floa
+     saturn_vk_vdp1_op h=*cur;
+     for(unsigned k=0;k<4;k++){memcpy(&h.xy[k*2],&ox[k],4);memcpy(&h.xy[k*2+1],&oy[k],4);}
+     h.flip|=SATURN_GEOMETRY_FLOAT;
+-    if(!geometry_pair_valid(&h,cur))return 0;
++    {float o[8];for(unsigned k=0;k<4;k++){o[k*2]=ox[k];o[k*2+1]=oy[k];}
++    if(!geometry_path_drawable(o,cur))return 0;}
+     *out=*cur;
+     for(unsigned k=0;k<4;k++) {
+         float x=ox[k]+((float)cur->xy[k*2]-ox[k])*alpha,y=oy[k]+((float)cur->xy[k*2+1]-oy[k])*alpha;
+@@ -306,6 +330,52 @@ static inline int geometry_history_apply(const saturn_vk_vdp1_op *cur,const floa
+     out->flip|=SATURN_GEOMETRY_FLOAT;
+     return 1;
+ }
++/* Faces that meet at a corner now also met there one game frame ago, so their
++ * matches must send that corner to about the same place. Where they do not, at
++ * least one face was paired with a look-alike tile. The face supported by the
++ * fewest neighbours at its corners loses its match (the longer jump on a tie)
++ * and is filled in from its neighbours like a new face. */
++typedef struct {int32_t x,y;unsigned face;unsigned k;} geometry_meet;
++static inline int geometry_meet_compare(const void *aa,const void *bb) {
++    const geometry_meet *a=aa,*b=bb;
++    if(a->x!=b->x)return a->x<b->x?-1:1;
++    if(a->y!=b->y)return a->y<b->y?-1:1;
++    return a->face<b->face?-1:a->face>b->face;
++}
++static inline unsigned geometry_consensus(const saturn_vk_vdp1_op *prev,const saturn_vk_vdp1_op *cur,unsigned cn,int *match) {
++    unsigned dropped=0,count=0;
++    geometry_meet *m=malloc((size_t)cn*4*sizeof *m);
++    int *score=malloc((size_t)cn*sizeof *score);
++    uint8_t *against=malloc(cn);
++    if(!m||!score||!against){free(m);free(score);free(against);return 0;}
++    for(unsigned i=0;i<cn;i++)if(match[i]>=0)for(unsigned k=0;k<4;k++)
++        m[count++]=(geometry_meet){cur[i].xy[k*2],cur[i].xy[k*2+1],i,k};
++    qsort(m,count,sizeof *m,geometry_meet_compare);
++    for(unsigned round=0;round<64;round++) {
++        memset(score,0,cn*sizeof *score);memset(against,0,cn);
++        for(unsigned a=0;a<count;) {
++            unsigned b=a+1;
++            while(b<count&&m[b].x==m[a].x&&m[b].y==m[a].y)b++;
++            for(unsigned p=a;p<b;p++)if(match[m[p].face]>=0)for(unsigned q=p+1;q<b;q++) {
++                if(match[m[q].face]<0||m[p].face==m[q].face)continue;
++                const int32_t *u=&prev[match[m[p].face]].xy[m[p].k*2],*v=&prev[match[m[q].face]].xy[m[q].k*2];
++                int32_t dx=u[0]>v[0]?u[0]-v[0]:v[0]-u[0],dy=u[1]>v[1]?u[1]-v[1]:v[1]-u[1];
++                int agree=dx<=2&&dy<=2;
++                score[m[p].face]+=agree?1:-1;score[m[q].face]+=agree?1:-1;
++                if(!agree)against[m[p].face]=against[m[q].face]=1;
++            }
++            a=b;
++        }
++        int worst=-1;int64_t far=0;
++        for(unsigned i=0;i<cn;i++)if(against[i]) {
++            int64_t d=geometry_distance(&cur[i],&prev[match[i]]);
++            if(worst<0||score[i]<score[worst]||(score[i]==score[worst]&&d>far)){worst=(int)i;far=d;}
++        }
++        if(worst<0)break;
++        match[worst]=-1;dropped++;
++    }
++    free(m);free(score);free(against);return dropped;
++}
+ static inline unsigned geometry_synthesize(const saturn_vk_vdp1_op *prev,const saturn_vk_vdp1_op *cur,
+     unsigned cn,const int *match,int32_t mx,int32_t my,float alpha,saturn_vk_vdp1_op *out) {
+     unsigned size=1,given=0;
+@@ -337,7 +407,7 @@ static inline unsigned geometry_synthesize(const saturn_vk_vdp1_op *prev,const s
+         unsigned *parent=malloc(size*sizeof *parent);
+         float *gx=calloc(size,sizeof *gx),*gy=calloc(size,sizeof *gy),*lo=malloc(size*2*sizeof *lo),*hi=malloc(size*2*sizeof *hi);
+         unsigned *gn=calloc(size,sizeof *gn);
+-        if(parent&&gx&&gy&&lo&&hi&&gn) {
++        if(parent&&gx&&gy&&lo&&hi&&gn&&(mx||my)) {
+             for(unsigned i=0;i<size;i++)parent[i]=i;
+             for(unsigned i=0;i<size;i++)if(t[i].state==GEOMETRY_VERTEX_KNOWN)
+                 for(int dy=-1;dy<=1;dy++)for(int dx=-1;dx<=1;dx++)if(dx||dy) {
+@@ -381,8 +451,13 @@ static inline unsigned geometry_synthesize(const saturn_vk_vdp1_op *prev,const s
+             if(geometry_history_apply(&cur[i],ox,oy,alpha,&out[i]))given++;
+         }
+     }
+-    /* Unmatched faces, from the matched ones outward. */
+-    for(int pass=0;pass<2;pass++)for(int progress=1;progress;) {
++    /* Unmatched faces, from the matched ones outward; then those that touch
++     * none, which follow the nearest corners with a known motion. When less
++     * than a quarter of the picture was matched it is a different scene, and
++     * only faces touching a matched one are filled in. */
++    unsigned eligible=0,paired=0;
++    for(unsigned i=0;i<cn;i++){eligible+=geometry_eligible(&cur[i])!=0;paired+=match[i]>=0;}
++    for(int pass=0;pass<(paired*4>=eligible?2:1);pass++)for(int progress=1;progress;) {
+         progress=0;
+         for(unsigned i=0;i<cn;i++) {
+             if(done[i]||!geometry_eligible(&cur[i]))continue;
+@@ -392,8 +467,24 @@ static inline unsigned geometry_synthesize(const saturn_vk_vdp1_op *prev,const s
+                 if(v->state==GEOMETRY_VERTEX_CONFLICT)bad=1;
+                 else if(v->state==GEOMETRY_VERTEX_KNOWN){sx+=cur[i].xy[k*2]-v->ox;sy+=cur[i].xy[k*2+1]-v->oy;known++;}
+             }
+-            if(bad||(!known&&!pass))continue;
++            if(bad){done[i]=1;continue;}
++            if(!known&&!pass)continue;
+             float dx=known?sx/known:(float)mx,dy=known?sy/known:(float)my;
++            if(!known) {
++                float fx=0,fy=0,near[4]={1e18f,1e18f,1e18f,1e18f},nx[4]={0},ny[4]={0},w=0;
++                for(unsigned k=0;k<4;k++){fx+=cur[i].xy[k*2]*0.25f;fy+=cur[i].xy[k*2+1]*0.25f;}
++                for(unsigned v=0;v<size;v++)if(t[v].state==GEOMETRY_VERTEX_KNOWN) {
++                    float ex=(float)t[v].x-fx,ey=(float)t[v].y-fy,q=ex*ex+ey*ey;
++                    if(q>=near[3])continue;
++                    unsigned z=3;
++                    while(z>0&&near[z-1]>q){near[z]=near[z-1];nx[z]=nx[z-1];ny[z]=ny[z-1];z--;}
++                    near[z]=q;nx[z]=(float)t[v].x-t[v].ox;ny[z]=(float)t[v].y-t[v].oy;
++                }
++                if(near[3]>=1e18f)continue;
++                dx=dy=0;
++                for(unsigned z=0;z<4;z++){float q=1.0f/(near[z]+16.0f);dx+=nx[z]*q;dy+=ny[z]*q;w+=q;}
++                dx/=w;dy/=w;
++            }
+             for(unsigned k=0;k<4;k++) {
+                 int32_t x=cur[i].xy[k*2],y=cur[i].xy[k*2+1];
+                 geometry_vertex *v=geometry_vertex_slot(t,size-1,x,y);
+@@ -439,14 +530,12 @@ static inline void geometry_camera_shift(const saturn_vk_vdp1_op *prev,unsigned
+     }
+     free(head);free(next);
+ }
+-static inline unsigned geometry_interpolate(const saturn_vk_vdp1_op *prev,unsigned pn,
+-    const saturn_vk_vdp1_op *cur,unsigned cn,float alpha,saturn_vk_vdp1_op *out) {
+-    unsigned matched=0,buckets=1;
++/* Pair faces by identity and position: match[i] is the previous face of
++ * cur[i], or -1. (mx,my) is the detected camera shift. */
++static inline void geometry_match(const saturn_vk_vdp1_op *prev,unsigned pn,
++    const saturn_vk_vdp1_op *cur,unsigned cn,int *match,int32_t *shift_x,int32_t *shift_y) {
++    unsigned buckets=1;
+     int32_t mx=0,my=0;
+-    memcpy(out,cur,cn*sizeof(*out));
+-    if(!pn || !cn)return 0;
+-    if(alpha<0)alpha=0;
+-    if(alpha>1)alpha=1;
+     while(buckets<pn && buckets<16384)buckets<<=1;
+     int *head=malloc(buckets*sizeof *head),*next=malloc(pn*sizeof *next);
+     geometry_choice *pc=malloc(pn*sizeof *pc),*cc=malloc(cn*sizeof *cc);
+@@ -473,42 +562,42 @@ static inline unsigned geometry_interpolate(const saturn_vk_vdp1_op *prev,unsign
+             }
+         }
+     }
+-    int *match=malloc(cn*sizeof *match);
+     for(unsigned i=0;i<cn;i++) {
+-        if(match)match[i]=-1;
++        match[i]=-1;
+         int j=head&&next&&pc&&cc?geometry_choice_index(&cc[i]):geometry_nearest(&cur[i],prev,pn);
+         if(j<0)continue;
+         int reverse=head&&next&&pc&&cc?geometry_choice_index(&pc[j]):geometry_nearest(&prev[j],cur,cn);
+         if(reverse!=(int)i)continue;
+         if(!geometry_pair_valid(&prev[j],&cur[i]))continue;
+-        if(match)match[i]=j;
+-        else {
+-            matched++;
+-            for(int k=0;k<8;k++) {
+-                float v=prev[j].xy[k]+((float)cur[i].xy[k]-prev[j].xy[k])*alpha;
+-                memcpy(&out[i].xy[k],&v,4);
+-            }
+-            out[i].flip|=SATURN_GEOMETRY_FLOAT;
+-        }
++        match[i]=j;
+     }
+-    if(match && (mx||my)) {
++    free(head);free(next);free(pc);free(cc);
++    *shift_x=mx;*shift_y=my;
++}
++static inline unsigned geometry_interpolate(const saturn_vk_vdp1_op *prev,unsigned pn,
++    const saturn_vk_vdp1_op *cur,unsigned cn,float alpha,saturn_vk_vdp1_op *out) {
++    unsigned matched=0;
++    int32_t mx=0,my=0;
++    memcpy(out,cur,cn*sizeof(*out));
++    if(!pn || !cn)return 0;
++    if(alpha<0)alpha=0;
++    if(alpha>1)alpha=1;
++    int *match=malloc(cn*sizeof *match);
++    if(match) {
++        geometry_match(prev,pn,cur,cn,match,&mx,&my);
++        geometry_consensus(prev,cur,cn,match);
+         geometry_propagate(prev,pn,cur,cn,match);
++        geometry_consensus(prev,cur,cn,match);
+         matched=geometry_synthesize(prev,cur,cn,match,mx,my,alpha,out);
+-    } else if(match)for(unsigned i=0;i<cn;i++)if(match[i]>=0) {
+-        const saturn_vk_vdp1_op *p=&prev[match[i]];
+-        matched++;
+-        for(int k=0;k<8;k++) {
+-            float v=p->xy[k]+((float)cur[i].xy[k]-p->xy[k])*alpha;
+-            memcpy(&out[i].xy[k],&v,4);
+-        }
+-        out[i].flip|=SATURN_GEOMETRY_FLOAT;
+     }
+-    free(match);free(head);free(next);free(pc);free(cc);return matched;
++    free(match);return matched;
+ }
+-/* Current and previous shared edges define a connected surface. A missing or
+- * contradictory face history holds that entire component at its current
+- * geometry. Never borrow only an edge or freeze only a conflicting vertex:
+- * either operation can fold an otherwise valid face and tear its neighbors. */
++/* Shared corners already have one history (geometry_synthesize), so faces that
++ * meet exactly stay together on their own. What is left are neighbours the game
++ * drew one pixel apart: where both keep that distance on the way, their edges
++ * are flagged for half a pixel of extra coverage. A face without a history
++ * keeps its current geometry, alone: holding everything connected to it, as
++ * this did before, froze about half of a Baroque room in half of the pictures. */
+ #define SATURN_GEOMETRY_SEAMS (15u<<27)
+ typedef struct {float xy[4];unsigned a,b,face,edge;} geometry_edge;
+ static inline int geometry_edge_compare(const void *aa,const void *bb) {
+@@ -516,17 +605,10 @@ static inline int geometry_edge_compare(const void *aa,const void *bb) {
+     for(unsigned k=0;k<4;k++)if(a->xy[k]!=b->xy[k])return a->xy[k]<b->xy[k]?-1:1;
+     return 0;
+ }
+-static inline unsigned geometry_root(unsigned *parent,unsigned n) {
+-    while(parent[n]!=n){parent[n]=parent[parent[n]];n=parent[n];}return n;
+-}
+-static inline void geometry_join(unsigned *parent,unsigned a,unsigned b) {
+-    parent[geometry_root(parent,b)]=geometry_root(parent,a);
+-}
+ static inline unsigned geometry_edges(const saturn_vk_vdp1_op *ops,unsigned n,
+-    geometry_edge *edges,int history) {
++    geometry_edge *edges) {
+     unsigned count=0;
+-    for(unsigned i=0;i<n;i++)if(geometry_eligible(&ops[i]) &&
+-        (!history || (ops[i].flip&SATURN_GEOMETRY_FLOAT)))for(unsigned k=0;k<4;k++) {
++    for(unsigned i=0;i<n;i++)if(geometry_eligible(&ops[i]))for(unsigned k=0;k<4;k++) {
+         unsigned j=(k+1)&3u,a=i*4+k,b=i*4+j;
+         float ax=geometry_xy(&ops[i],k*2),ay=geometry_xy(&ops[i],k*2+1);
+         float bx=geometry_xy(&ops[i],j*2),by=geometry_xy(&ops[i],j*2+1);
+@@ -550,53 +632,15 @@ static inline int geometry_edge_close(const saturn_vk_vdp1_op *ops,
+     }
+     return 1;
+ }
+-/* Two different faces whose histories agree on the edge are an ordinary seam.
+- * Three or more stay ambiguous when any two of them are the same polygon
+- * drawn twice (stacked faces cannot tell their histories apart), but distinct
+- * faces meeting along one screen edge are real geometry: Baroque's ceiling
+- * trim meets the wall panels above and below it, and holding those froze the
+- * whole connected room. `shape` is the picture the edges were taken from. */
+-static inline int geometry_same_shape(const saturn_vk_vdp1_op *a,const saturn_vk_vdp1_op *b) {
+-    for(unsigned k=0;k<8;k++)if(geometry_xy(a,k)!=geometry_xy(b,k))return 0;
+-    return 1;
+-}
+-static inline int geometry_edge_group_ok(const saturn_vk_vdp1_op *shape,const saturn_vk_vdp1_op *other,
+-    const geometry_edge *e,unsigned begin,unsigned end,float limit) {
+-    for(unsigned j=begin+1;j<end;j++) {
+-        for(unsigned k=begin;k<j;k++) {
+-            if(e[k].face==e[j].face)return 0;
+-            if(end-begin>2 && geometry_same_shape(&shape[e[k].face],&shape[e[j].face]))return 0;
+-        }
+-        if(!geometry_edge_close(other,&e[begin],&e[j],limit))return 0;
+-    }
+-    return 1;
+-}
+ static inline unsigned geometry_weld(const saturn_vk_vdp1_op *cur,unsigned n,saturn_vk_vdp1_op *old) {
+     if(!n||n>8192)return 0;
+-    unsigned changed=0;
+-    geometry_edge *edges=malloc(n*4*sizeof *edges),*history=malloc(n*4*sizeof *history);
+-    unsigned *parent=malloc(n*sizeof *parent),*seams=calloc(n,sizeof *seams);
+-    uint8_t *held=calloc(n,1);
+-    if(!edges||!history||!parent||!seams||!held){
++    unsigned marked=0;
++    geometry_edge *edges=malloc(n*4*sizeof *edges);
++    unsigned *seams=calloc(n,sizeof *seams);
++    if(!edges||!seams){
+         memcpy(old,cur,n*sizeof *old);goto done;
+     }
+-    for(unsigned i=0;i<n;i++) {
+-        parent[i]=i;
+-        held[i]=geometry_eligible(&cur[i]) &&
+-            (!(old[i].flip&SATURN_GEOMETRY_FLOAT)||!geometry_pair_valid(&old[i],&cur[i]));
+-    }
+-    unsigned ne=geometry_edges(cur,n,edges,0),nh=geometry_edges(old,n,history,1);
+-    for(unsigned i=0;i<ne;) {
+-        unsigned end=i+1;
+-        while(end<ne&&!geometry_edge_compare(&edges[i],&edges[end]))end++;
+-        if(end>i+1) {
+-            for(unsigned j=i+1;j<end;j++)geometry_join(parent,edges[i].face,edges[j].face);
+-            if(!geometry_edge_group_ok(cur,old,edges,i,end,0.01f)) {
+-                for(unsigned j=i;j<end;j++)held[edges[j].face]=1;
+-            }
+-        }
+-        i=end;
+-    }
++    unsigned ne=geometry_edges(cur,n,edges);
+     /* Native pixel-adjacent boundaries can be one coordinate apart. Their
+      * histories must retain that adjacency; only verified edges receive the
+      * half-pixel coverage flags, never a held component or outer silhouette. */
+@@ -611,38 +655,19 @@ static inline unsigned geometry_weld(const saturn_vk_vdp1_op *cur,unsigned n,sat
+         }
+         if(!close||!distinct)continue;
+         unsigned a=edges[i].face,b=edges[j].face;
+-        geometry_join(parent,a,b);
+-        if(!geometry_edge_close(old,&edges[i],&edges[j],1.01f))held[a]=held[b]=1;
+-        else {
++        if(!(old[a].flip&old[b].flip&SATURN_GEOMETRY_FLOAT))continue;
++        if(geometry_edge_close(old,&edges[i],&edges[j],1.01f)) {
+             seams[a]|=1u<<(27+edges[i].edge);
+-            seams[b]|=1u<<(27+edges[j].edge);
+-        }
+-    }
+-    /* A formerly shared edge cannot silently acquire two unrelated current
+-     * endpoints. This reverse check detects correspondence/topology changes
+-     * even when the current faces no longer happen to meet on screen. */
+-    for(unsigned i=0;i<nh;) {
+-        unsigned end=i+1;
+-        while(end<nh&&!geometry_edge_compare(&history[i],&history[end]))end++;
+-        if(end>i+1) {
+-            for(unsigned j=i+1;j<end;j++)geometry_join(parent,history[i].face,history[j].face);
+-            if(!geometry_edge_group_ok(old,cur,history,i,end,1.01f)) {
+-                for(unsigned j=i;j<end;j++)held[history[j].face]=1;
+-            }
++            seams[b]|=1u<<(27+edges[j].edge);marked++;
+         }
+-        i=end;
+     }
+-    for(unsigned i=0;i<n;i++)if(held[i])held[geometry_root(parent,i)]=1;
+     for(unsigned i=0;i<n;i++)if(geometry_eligible(&cur[i])) {
+-        if(held[geometry_root(parent,i)]) {
+-            for(unsigned k=0;k<4;k++)
+-                changed+=geometry_xy(&old[i],k*2)!=geometry_xy(&cur[i],k*2) ||
+-                         geometry_xy(&old[i],k*2+1)!=geometry_xy(&cur[i],k*2+1);
++        if(!(old[i].flip&SATURN_GEOMETRY_FLOAT)) {
+             old[i]=cur[i];
+         } else old[i].flip=(old[i].flip&~SATURN_GEOMETRY_SEAMS)|seams[i];
+     }
+ done:
+-    free(edges);free(history);free(parent);free(seams);free(held);return changed;
++    free(edges);free(seams);return marked;
+ }
+ /* Sub-pixel stabilisation while the camera moves.
+  *
+diff --git a/runner/shaders/vdp1.comp b/runner/shaders/vdp1.comp
+index 61cfd39..0bb0372 100644
+--- a/runner/shaders/vdp1.comp
++++ b/runner/shaders/vdp1.comp
+@@ -93,6 +93,12 @@ bool quad_uv(vec2 p, vec2 a, vec2 b, vec2 c, vec2 d, out vec2 uv)
+             if (abs(den.y) < 0.00001) continue;
+             u = (h.y - f.y * v) / den.y;
+         }
++        /* A quad with a repeated corner has a row of zero width. With whole
++         * pixel corners `den` is exactly zero there; with sub-pixel ones it is
++         * only nearly zero, and u then lands in range for pixels far outside
++         * the shape. Accept a root only if it maps back onto the pixel. */
++        vec2 miss = e * u + f * v + g * (u * v) - h;
++        if (dot(miss, miss) > 0.01) continue;
+         if (u >= -0.001 && u <= 1.001 && v >= -0.001 && v <= 1.001) {
+             uv = clamp(vec2(u, v), vec2(0.0), vec2(1.0));
+             return true;
+diff --git a/tests/geometry_interp.c b/tests/geometry_interp.c
+index f7a666e..711f45d 100644
+--- a/tests/geometry_interp.c
++++ b/tests/geometry_interp.c
+@@ -6,30 +6,21 @@ static saturn_vk_vdp1_op quad(int x,unsigned chr) {
+     return o;
+ }
+ #define CHECK(c) do{if(!(c)){printf("FAIL line %d\n",__LINE__);return 1;}}while(0)
+-static inline unsigned geometry_interpolate_reference(const saturn_vk_vdp1_op *prev,unsigned pn,
+-    const saturn_vk_vdp1_op *cur,unsigned cn,float alpha,saturn_vk_vdp1_op *out) {
+-    unsigned matched=0;
+-    memcpy(out,cur,cn*sizeof(*out));
+-    if(alpha<0)alpha=0;
+-    if(alpha>1)alpha=1;
++static inline void geometry_match_reference(const saturn_vk_vdp1_op *prev,unsigned pn,
++    const saturn_vk_vdp1_op *cur,unsigned cn,int *match) {
+     for(unsigned i=0;i<cn;i++) {
+         int j=geometry_nearest(&cur[i],prev,pn);
++        match[i]=-1;
+         if(j<0 || geometry_nearest(&prev[j],cur,cn)!=(int)i)continue;
+-        if(!geometry_pair_valid(&prev[j],&cur[i]))continue;
+-        matched++;
+-        for(int k=0;k<8;k++) {
+-            float v=prev[j].xy[k]+((float)cur[i].xy[k]-prev[j].xy[k])*alpha;
+-            memcpy(&out[i].xy[k],&v,4);
+-        }
+-        out[i].flip|=SATURN_GEOMETRY_FLOAT;
++        if(geometry_pair_valid(&prev[j],&cur[i]))match[i]=j;
+     }
+-    return matched;
+ }
+ 
+ static unsigned rng_state=17;
+ static unsigned random_word(void){rng_state=rng_state*1664525u+1013904223u;return rng_state;}
+ static int matching_equivalence(void) {
+-    saturn_vk_vdp1_op p[128],c[128],a[128],b[128];
++    saturn_vk_vdp1_op p[128],c[128];
++    int a[128],b[128];
+     unsigned turning=0;
+     for(unsigned trial=0;trial<1000;trial++) {
+         unsigned pn=random_word()%128+1,cn=random_word()%128+1;
+@@ -43,14 +34,12 @@ static int matching_equivalence(void) {
+             for(unsigned k=0;k<8;k+=2)c[i].xy[k]+=delta;
+             if(!(i%9))c[i].colr^=1;
+         }
+-        float alpha=(trial%5)*0.25f;
+         /* A detected camera turn switches to shift-predicted matching, which
+          * the plain reference does not model; turning has its own test. */
+-        int32_t sx,sy;geometry_camera_shift(p,pn,c,cn,&sx,&sy);
++        int32_t sx,sy;geometry_match(p,pn,c,cn,b,&sx,&sy);
+         if(sx||sy){turning++;continue;}
+-        unsigned na=geometry_interpolate_reference(p,pn,c,cn,alpha,a);
+-        unsigned nb=geometry_interpolate(p,pn,c,cn,alpha,b);
+-        if(na!=nb||memcmp(a,b,cn*sizeof *a)){printf("matcher mismatch trial %u\n",trial);return 0;}
++        geometry_match_reference(p,pn,c,cn,a);
++        if(memcmp(a,b,cn*sizeof *a)){printf("matcher mismatch trial %u\n",trial);return 0;}
+     }
+     if(turning>50){printf("%u random scenes looked like camera turns\n",turning);return 0;}
+     return 1;
+@@ -209,24 +198,37 @@ static int shape_safety(void) {
+     return 0;
+ }
+ 
++/* Every corner drawn at the same place now has one history, so nothing can
++ * tear there, whatever was or was not matched. */
++static int corners_agree(const saturn_vk_vdp1_op *c,const saturn_vk_vdp1_op *o,unsigned n) {
++    for(unsigned i=0;i<n*4;i++)for(unsigned j=i+1;j<n*4;j++) {
++        const saturn_vk_vdp1_op *a=&c[i/4],*b=&c[j/4];
++        unsigned u=(i&3)*2,v=(j&3)*2;
++        if(a->xy[u]!=b->xy[v]||a->xy[u+1]!=b->xy[v+1])continue;
++        if(geometry_xy(&o[i/4],u)!=geometry_xy(&o[j/4],v)||geometry_xy(&o[i/4],u+1)!=geometry_xy(&o[j/4],v+1))return 0;
++    }
++    return 1;
++}
+ static int component_safety(void) {
++    /* An unmatched face moves with the surface it touches and stops nothing. */
+     saturn_vk_vdp1_op c[4]={quad(0,1),quad(10,2),quad(20,3),quad(100,4)},p[4],o[4];
+     for(unsigned i=0;i<4;i++){p[i]=c[i];for(unsigned k=0;k<8;k+=2)p[i].xy[k]-=2;}
+     p[2].chr=99;
+-    CHECK(geometry_interpolate(p,4,c,4,0,o)==3);
++    CHECK(geometry_interpolate(p,4,c,4,0,o)==4);
+     geometry_weld(c,4,o);
+-    for(unsigned i=0;i<3;i++)CHECK(!memcmp(&o[i],&c[i],sizeof o[i]));
+-    CHECK(o[3].flip&SATURN_GEOMETRY_FLOAT);
+-    CHECK(geometry_xy(&o[3],0)==98 && geometry_xy(&o[3],2)==108);
++    for(unsigned i=0;i<4;i++) {
++        CHECK(o[i].flip&SATURN_GEOMETRY_FLOAT);
++        for(unsigned k=0;k<8;k+=2)CHECK(geometry_xy(&o[i],k)==(float)c[i].xy[k]-2);
++    }
+ 
+-    /* Shared histories that split apart now must also be rejected when the
+-     * current screen-space graph alone would no longer connect the faces. */
+-    p[0]=quad(0,1);p[1]=quad(10,2);c[0]=quad(0,1);c[1]=quad(14,2);
+-    CHECK(geometry_interpolate(p,2,c,2,0,o)==2);geometry_weld(c,2,o);
+-    CHECK(!memcmp(o,c,2*sizeof *o));
++    /* Two faces that meet now but whose matches disagree by several pixels:
++     * the lone longer jump gives way and the seam stays shut. */
++    p[0]=quad(0,1);p[1]=quad(14,2);c[0]=quad(0,1);c[1]=quad(10,2);
++    geometry_interpolate(p,2,c,2,0,o);geometry_weld(c,2,o);
++    CHECK(corners_agree(c,o,2));
++    CHECK(geometry_xy(&o[1],0)==10);
+ 
+-    /* Cyclic index order on the neighboring face is preserved; adjacency
+-     * compares corresponding endpoints without reordering texture corners. */
++    /* Cyclic index order on the neighboring face is preserved. */
+     c[0]=quad(0,1);c[1]=quad(10,2);p[0]=quad(-2,1);p[1]=quad(8,2);
+     saturn_vk_vdp1_op pc=p[1],cc=c[1];
+     for(unsigned k=0;k<4;k++)for(unsigned axis=0;axis<2;axis++){
+@@ -237,50 +239,68 @@ static int component_safety(void) {
+     CHECK((o[0].flip&SATURN_GEOMETRY_FLOAT)&&(o[1].flip&SATURN_GEOMETRY_FLOAT));
+     for(unsigned k=0;k<8;k++)CHECK(geometry_xy(&o[1],k)==p[1].xy[k]);
+ 
+-    /* Three incident faces make a shared edge ambiguous even when their
+-     * endpoint histories happen to agree. Unrelated motion still survives. */
++    /* Stacked faces and faces meeting on one edge share its history. */
+     c[0]=quad(0,1);c[1]=quad(10,2);c[2]=quad(10,3);c[3]=quad(100,4);
+     for(unsigned i=0;i<4;i++){p[i]=c[i];for(unsigned k=0;k<8;k+=2)p[i].xy[k]-=2;}
+     CHECK(geometry_interpolate(p,4,c,4,0,o)==4);geometry_weld(c,4,o);
+-    for(unsigned i=0;i<3;i++)CHECK(!memcmp(&o[i],&c[i],sizeof o[i]));
+-    CHECK((o[3].flip&SATURN_GEOMETRY_FLOAT)&&geometry_xy(&o[3],0)==98);
++    CHECK(corners_agree(c,o,4)&&geometry_xy(&o[2],0)==8&&geometry_xy(&o[3],0)==98);
++
++    /* A different scene: one look-alike among new faces moves nothing else. */
++    for(unsigned i=0;i<4;i++){c[i]=quad((int)i*60,(unsigned)i+1);p[i]=quad((int)i*60+5,(unsigned)i+50);}
++    {saturn_vk_vdp1_op c5[5],p5[5],o5[5];
++    memcpy(c5,c,sizeof c);memcpy(p5,p,sizeof p);c5[4]=quad(300,9);p5[4]=quad(306,9);
++    CHECK(geometry_interpolate(p5,5,c5,5,0,o5)==1);geometry_weld(c5,5,o5);
++    for(unsigned i=0;i<4;i++)CHECK(!memcmp(&o5[i],&c5[i],sizeof *c));}
++    return 0;
++}
+ 
+-    /* Three distinct faces on one edge (Baroque: wall panels above and below
+-     * a ceiling trim) move together when every history agrees on the edge. */
+-    c[0]=quad(0,1);c[1]=quad(0,2);c[2]=quad(0,3);
+-    for(unsigned k=1;k<8;k+=2)c[1].xy[k]+=10;
+-    {const int32_t trim[8]={-2,5,12,5,10,10,0,10};memcpy(c[2].xy,trim,sizeof trim);}
+-    for(unsigned i=0;i<3;i++){p[i]=c[i];for(unsigned k=0;k<8;k+=2)p[i].xy[k]-=2;}
+-    CHECK(geometry_interpolate(p,3,c,3,0,o)==3);geometry_weld(c,3,o);
+-    for(unsigned i=0;i<3;i++)CHECK((o[i].flip&SATURN_GEOMETRY_FLOAT)&&geometry_xy(&o[i],2)==c[i].xy[2]-2);
++/* Walk down the corridor with a third of the faces unmatched, as when tiles
++ * come into view. Every face must keep moving, corners must stay shared, and
++ * the picture halfway must be nearer the true halfway view than standing
++ * still would be. */
++static unsigned corridor(double z0,saturn_vk_vdp1_op *ops,double *truth);
++static int walk_unmatched(void) {
++    static saturn_vk_vdp1_op p[48],c[48],o[48],mid[48];
++    static double tp[48*8],tm[48*8],tc[48*8];
++    double moving=0,still=0;
++    CHECK(corridor(0.0,p,tp)==48&&corridor(0.12,mid,tm)==48&&corridor(0.24,c,tc)==48);
++    for(unsigned i=0;i<48;i+=3)p[i].chr=9999;
++    CHECK(geometry_interpolate(p,48,c,48,0.5f,o)==48);
++    CHECK(corners_agree(c,o,48));
++    for(unsigned i=0;i<48;i+=3)for(unsigned k=0;k<8;k++) {
++        moving+=fabs(geometry_xy(&o[i],k)-tm[i*8+k]);still+=fabs(c[i].xy[k]-tm[i*8+k]);
++    }
++    CHECK(moving<still*0.5);
+     return 0;
+ }
+ 
+ static int sonic_r_capture_safety(void) {
+-    /* Minimized from moving-edge-audit, faces 4/5. The previous weld moved
+-     * only the shared endpoints of the unmatched face, distorting its shape. */
+-    saturn_vk_vdp1_op c[2]={quad(0,390880),quad(0,390880)},o[2];
++    /* Minimized from moving-edge-audit, faces 4/5: a triangle stored as a quad
++     * with one corner twice, beside a face without a history. The weld leaves
++     * the unmatched face alone and never moves part of it. */
++    saturn_vk_vdp1_op c[2]={quad(0,390880),quad(0,390880)},o[2],p[1];
+     const int32_t current_a[8]={179,176,186,175,184,172,179,176};
+     const int32_t current_b[8]={186,175,189,179,184,172,186,175};
+     memcpy(c[0].xy,current_a,sizeof current_a);memcpy(c[1].xy,current_b,sizeof current_b);
+     o[0]=c[0];o[0].xy[5]=173;o[0]=history(o[0]);o[1]=c[1];
+     CHECK(geometry_pair_valid(&o[0],&c[0]));geometry_weld(c,2,o);
+-    CHECK(!memcmp(c,o,sizeof c));
++    CHECK(!memcmp(&c[1],&o[1],sizeof *c));
+ 
+-    /* Face 25's current A/D corner is duplicated but its matched history
+-     * contains two different positions. Never repair just one occurrence. */
++    /* Face 25's doubled corner had two different positions one frame earlier.
++     * It must not open into a quad on the way. */
+     const int32_t current_triangle[8]={159,170,164,166,164,164,159,170};
+     const int32_t mismatched_triangle[8]={159,171,164,166,164,165,159,170};
+     memcpy(c[0].xy,current_triangle,sizeof current_triangle);
+-    o[0]=c[0];memcpy(o[0].xy,mismatched_triangle,sizeof mismatched_triangle);
+-    CHECK(!geometry_pair_valid(&o[0],&c[0]));o[0]=history(o[0]);
+-    geometry_weld(c,1,o);CHECK(!memcmp(c,o,sizeof *c));
++    p[0]=c[0];memcpy(p[0].xy,mismatched_triangle,sizeof mismatched_triangle);
++    CHECK(!geometry_pair_valid(&p[0],&c[0]));
++    geometry_interpolate(p,1,c,1,0,o);geometry_weld(c,1,o);
++    CHECK(geometry_xy(&o[0],0)==geometry_xy(&o[0],6)&&geometry_xy(&o[0],1)==geometry_xy(&o[0],7));
+     return 0;
+ }
+ 
+ int main(void){
+     CHECK(matching_equivalence());
+-    CHECK(!shape_safety());CHECK(!component_safety());CHECK(!sonic_r_capture_safety());CHECK(!camera_turn());CHECK(!turn_stabilisation());CHECK(!walk_stabilisation());
++    CHECK(!shape_safety());CHECK(!component_safety());CHECK(!sonic_r_capture_safety());CHECK(!camera_turn());CHECK(!turn_stabilisation());CHECK(!walk_stabilisation());CHECK(!walk_unmatched());
+     saturn_vk_vdp1_op p[2]={quad(0,1),quad(100,2)},c[2]={quad(101,2),quad(1,1)},o[2];
+     CHECK(geometry_interpolate(p,2,c,2,0.25f,o)==2);
+     CHECK(geometry_xy(&o[1],0)==0.25f);CHECK(c[1].xy[0]==1);
+@@ -288,17 +308,14 @@ int main(void){
+     CHECK(geometry_interpolate(p,2,c,1,0.5f,o)==0);
+     c[0]=quad(500,1);CHECK(geometry_interpolate(p,2,c,1,0.5f,o)==0);
+     c[0]=quad(1,1);c[0].flip=0;CHECK(!geometry_eligible(&c[0]));
+-    /* Incomplete or conflicting shared history holds whole faces, while
+-     * point-only overlaps remain independent. */
++    /* A face without a match follows its neighbour; neighbours whose matches
++     * differ by a rounding pixel meet in the middle. */
+     c[0]=quad(0,1);c[1]=quad(10,2);p[0]=quad(-2,1);p[1]=quad(8,99);
+-    CHECK(geometry_interpolate(p,2,c,2,0,o)==1);
+-    CHECK(geometry_weld(c,2,o)>0);
+-    CHECK(geometry_xy(&o[0],2)==geometry_xy(&o[1],0));
+-    CHECK(geometry_xy(&o[0],4)==geometry_xy(&o[1],6));
+-    CHECK(!memcmp(o,c,sizeof o));
++    CHECK(geometry_interpolate(p,2,c,2,0,o)==2);geometry_weld(c,2,o);
++    CHECK(corners_agree(c,o,2)&&geometry_xy(&o[1],0)==8);
+     p[1]=quad(9,2);CHECK(geometry_interpolate(p,2,c,2,0,o)==2);
+     geometry_weld(c,2,o);
+-    CHECK(!memcmp(o,c,sizeof o));
++    CHECK(corners_agree(c,o,2)&&geometry_xy(&o[0],2)==8.5f);
+     c[1]=quad(10,2);for(int k=0;k<4;k++)c[1].xy[k*2+1]+=10;
+     p[1]=c[1];p[0]=quad(-2,1);geometry_interpolate(p,2,c,2,0,o);geometry_weld(c,2,o);
+     CHECK(geometry_xy(&o[0],4)==8); /* only a coincident corner: no weld */
+@@ -313,5 +330,5 @@ int main(void){
+     clock=(geometry_clock){0,28636360,1820*263,120};frames=0;
+     for(int i=0;i<100000;i++){unsigned n=geometry_bank(&clock);for(unsigned k=0;k<n;k++){double a=geometry_pay(&clock);CHECK(a>0&&a<=1);frames++;}}
+     CHECK(frames==(uint64_t)100000*120*1820*263/28636360);
+-    puts("PASS geometry matching, continuous shape safety, component fallback, Sonic R captures, exact presentation budget");return 0;
++    puts("PASS geometry matching, continuous shape safety, shared corners, Sonic R captures, exact presentation budget");return 0;
+ }
+diff --git a/tools/audit_geometry_history.c b/tools/audit_geometry_history.c
+index e530466..2b1879e 100644
+--- a/tools/audit_geometry_history.c
++++ b/tools/audit_geometry_history.c
+@@ -63,7 +63,7 @@ int main(int argc,char **argv) {
+         inverted+=area(&after[i])*area(&current[i])<0;
+         unsafe+=(after[i].flip&SATURN_GEOMETRY_FLOAT)!=0 && !geometry_pair_valid(&after[i],&current[i]);
+     }
+-    unsigned edge_count=geometry_edges(current,count,edges,0);
++    unsigned edge_count=geometry_edges(current,count,edges);
+     unsigned cracks_before=cracks(edge_count,before),cracks_after=cracks(edge_count,after);
+     printf("ops=%u eligible=%u matched_before=%u retained=%u moving=%u held=%u changed_vertices=%u\n",
+            count,eligible,matched,retained,moving,held,changed);
