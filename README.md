@@ -182,6 +182,14 @@ Baroque has a built-in anamorphic widescreen mode for 16:9 TVs. To use it:
 The dungeon then shows a wider view at correct proportions. Menus and movies
 look stretched in this mode, exactly as they did on a widescreen TV.
 
+## Longer view distance
+
+Baroque stops drawing the dungeon five map tiles ahead and darkens it on the way there.
+To see further, set **View distance** to **Longer** in RecompLauncher, or `ViewDistance=1`
+under `[Video]` in `settings.ini`, and restart the game. It then draws seven tiles ahead
+and the darkness sets in later. That also makes nearby walls a little brighter and some
+effects, such as fire, paler, so it is off by default. The game keeps its own speed.
+
 ## Cleaned-up movies
 
 Baroque's movies are Cinepak at 352x224, which shows blocks and banding. Setup
@@ -285,6 +293,9 @@ are in `kit\patches`. Those from before v0.1.12 were offered back to the author 
   [pl_mpeg](https://github.com/phoboslab/pl_mpeg) (MIT, one header, fetched at a fixed
   commit and checked by SHA-256); [FFmpeg](https://ffmpeg.org) makes them at setup.
 - **Controls you can change** (`0012-controls.patch`), and turning with the right stick.
+- **Longer view distance**, off by default (`0014-view-distance.patch`). The runtime changes
+  the limits in the game's own code while it is in memory; the disc image is not touched.
+  Seven tiles stay within the 255 models the game can put in one picture; ten did not.
 - **Action Replay code support** (`cheats.txt`).
 - Two small diagnostics improvements.
 
@@ -374,7 +385,7 @@ the game. They call the same `kit\setup.ps1` as `Baroque.exe`. The Linux downloa
 `prepare-linux.sh` and `kit/setup_linux.py` instead.
 
 The launcher's game page also shows the options from `settings.ini`: window mode, internal
-resolution (1x to 8x), texture filtering, FXAA, model smoothing, widescreen, frame interpolation,
+resolution (1x to 8x), texture filtering, FXAA, model smoothing, widescreen, view distance, frame interpolation,
 volume, mute and the audio buffer. It edits the same file F1 does, in the data folder, so both
 always agree.
 

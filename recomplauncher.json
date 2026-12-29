@@ -99,6 +99,17 @@
       "defaults": {"Video/Widescreen": "0"}
     },
     {
+      "id": "view",
+      "label": "View distance",
+      "group": "Picture",
+      "help": "Longer draws the dungeon seven map tiles ahead instead of five and lets the darkness set in later, so nearby walls look a little brighter too. Applies on the next start.",
+      "choices": [
+        {"label": "Original", "set": {"Video/ViewDistance": "0"}},
+        {"label": "Longer", "set": {"Video/ViewDistance": "1"}}
+      ],
+      "defaults": {"Video/ViewDistance": "0"}
+    },
+    {
       "id": "interp",
       "label": "Frame interpolation",
       "group": "Picture",
