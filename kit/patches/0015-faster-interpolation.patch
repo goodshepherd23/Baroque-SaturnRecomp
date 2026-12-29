@@ -1,0 +1,67 @@
+diff --git a/runner/include/geometry_interp.h b/runner/include/geometry_interp.h
+index 474dd4f..abe07ae 100644
+--- a/runner/include/geometry_interp.h
++++ b/runner/include/geometry_interp.h
+@@ -20,13 +20,13 @@ static inline int geometry_eligible(const saturn_vk_vdp1_op *o) {
+  * Only the texel data identifies a surface: colour lookup tables are lighting,
+  * and games double-buffer them (Baroque swaps tables every frame), so the
+  * replay always draws with the current frame's tables anyway. */
+-static inline uint32_t geometry_texture_hash(const saturn_vk_vdp1_op *o,const uint8_t *ram) {
++static inline int geometry_texture_equal(const saturn_vk_vdp1_op *o,const uint8_t *a,const uint8_t *b) {
+     unsigned mode=(o->pmod>>3)&7;
+-    uint32_t count=o->tw*o->th,hash=2166136261u;
++    uint32_t count=o->tw*o->th,from=o->chr&0x7FFFFu,first;
+     count=mode<=1 ? (count+1)/2 : mode<=4 ? count : count*2;
+-    if(count>0x80000u)return 0;
+-    for(uint32_t i=0;i<count;i++)hash=(hash^ram[(o->chr+i)&0x7FFFFu])*16777619u;
+-    return hash;
++    if(count>0x80000u)return 1;
++    first=count<0x80000u-from?count:0x80000u-from;   /* the rest wraps around */
++    return !memcmp(a+from,b+from,first) && !memcmp(a,b,count-first);
+ }
+ static inline int64_t geometry_area(const saturn_vk_vdp1_op *o) {
+     int64_t area=0;
+@@ -34,7 +34,7 @@ static inline int64_t geometry_area(const saturn_vk_vdp1_op *o) {
+     return area;
+ }
+ /* Identity ignores colr (colour bank or lookup-table address) for the same
+- * reason the texture hash ignores table contents: it moves with lighting
++ * reason the texture check ignores table contents: it moves with lighting
+  * buffers, not with the surface. The current op's colr is what gets drawn. */
+ static inline int geometry_same(const saturn_vk_vdp1_op *a,const saturn_vk_vdp1_op *b) {
+     if(!(geometry_eligible(a)&&geometry_eligible(b)&&a->textured==b->textured &&
+@@ -210,12 +210,17 @@ static inline void geometry_vote_shift(const saturn_vk_vdp1_op *prev,const satur
+         start[bins]=a;faces[bins]=n;bins++;a=b;
+     }
+     start[bins]=count;
+-    unsigned best=0,zero=0;int bi=-1;
++    /* Bins are sorted by x, then y, so the neighbours of bin a are three short
++     * runs (x-1, x, x+1) whose starts only ever move forward. */
++    unsigned best=0,zero=0,run[3]={0,0,0};int bi=-1;
+     for(unsigned a=0;a<bins;a++) {
+         unsigned score=0;
+-        for(unsigned b=0;b<bins;b++) {
+-            int32_t dx=v[start[b]].x-v[start[a]].x,dy=v[start[b]].y-v[start[a]].y;
+-            if(dx>=-1&&dx<=1&&dy>=-1&&dy<=1)score+=faces[b];
++        for(int c=0;c<3;c++) {
++            int32_t x=v[start[a]].x+c-1,y=v[start[a]].y;
++            unsigned b=run[c];
++            while(b<bins && (v[start[b]].x<x || (v[start[b]].x==x && v[start[b]].y<y-1)))b++;
++            run[c]=b;
++            for(;b<bins && v[start[b]].x==x && v[start[b]].y<=y+1;b++)score+=faces[b];
+         }
+         if(!v[start[a]].x && !v[start[a]].y)zero=score;
+         if(score>best){best=score;bi=(int)a;}
+diff --git a/runner/src/vulkan_renderer.c b/runner/src/vulkan_renderer.c
+index 08239fc..8c448b2 100644
+--- a/runner/src/vulkan_renderer.c
++++ b/runner/src/vulkan_renderer.c
+@@ -940,7 +940,7 @@ int saturn_vk_interpolation_begin(saturn_vk_renderer *r,saturn *s,int w,int h,ch
+         if(r->interpolate && safe && r->history_valid && w==r->history_width && h==r->history_height) {
+             r->matched=geometry_interpolate(r->history,r->history_count,cur,n,0,r->blend);
+             for(unsigned i=0;i<n;i++)if(r->blend[i].flip&SATURN_GEOMETRY_FLOAT) {
+-                if(cur[i].textured && geometry_texture_hash(&cur[i],material)!=geometry_texture_hash(&cur[i],r->history_vram)) {
++                if(cur[i].textured && !geometry_texture_equal(&cur[i],material,r->history_vram)) {
+                     r->blend[i]=cur[i];r->matched--;
+                 }
+             }

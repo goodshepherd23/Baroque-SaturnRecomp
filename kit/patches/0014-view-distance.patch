@@ -1,0 +1,88 @@
+diff --git a/runner/include/saturn.h b/runner/include/saturn.h
+index 6891687..b5bb357 100644
+--- a/runner/include/saturn.h
++++ b/runner/include/saturn.h
+@@ -689,6 +689,7 @@ void bup_persist_tick(saturn *s);
+ void bup_persist_flush(saturn *s);
+ void cheats_load(saturn *s);
+ void cheats_tick(saturn *s);
++void view_distance_set(int far_on);
+ void smpc_padseq_load_env(saturn *s);
+ 
+ void     bus_w8 (saturn *s, uint32_t a, uint8_t  v);
+diff --git a/runner/src/smpc.c b/runner/src/smpc.c
+index 5a8dbeb..72ea667 100644
+--- a/runner/src/smpc.c
++++ b/runner/src/smpc.c
+@@ -970,9 +970,50 @@ static void ar_write(saturn *s, uint32_t a, uint16_t v, unsigned size)
+     sh2_cache_write(&s->slave, size == 1 ? a : (a & ~1u), v, size);
+ }
+ 
++/* Baroque's longer view distance (ViewDistance=1 under [Video]). The game stops
++ * at five map tiles (40 units) in four places and darkens with distance; these
++ * are the constants in its own code. Seven tiles stay within its table of 255
++ * models a picture, ten do not. The game reads most of them when a floor starts,
++ * so the code is changed each time it is loaded, and only if all of it is there:
++ * anything else at these addresses is another part of the game. */
++typedef struct { uint32_t addr; uint16_t was, now; } code_word;
++static const code_word view_words[] = {
++    {0x06072662,0x78FB,0x78F9}, {0x06072666,0x7D05,0x7D07},   /* map rows, -5..+5 to -7..+7 */
++    {0x0607267E,0x71FB,0x71F9}, {0x06072684,0x7B05,0x7B07},   /* map columns */
++    {0x060728D8,0x0335,0x0435}, {0x060728DA,0xC28F,0xC28F},   /* farthest map tile */
++    {0x0605827C,0x0280,0x0380}, {0x0605827E,0x0000,0x0000},   /* far plane, 40 to 56 units */
++    {0x06061F98,0x0280,0x0380}, {0x06061F9A,0x0000,0x0000},   /* far plane, set again later */
++    {0x06059944,0x0280,0x0380}, {0x06059946,0x0000,0x0000},   /* farthest model */
++    {0x06058290,0x0080,0x0100}, {0x06058292,0x0000,0x0000},   /* darkness, half as steep */
++    {0x06061F94,0x0080,0x0100}, {0x06061F96,0x0000,0x0000},
++};
++static int view_far;
++
++void view_distance_set(int far_on) { view_far = far_on; }
++
++static void view_distance_tick(saturn *s)
++{
++    enum { WORDS = sizeof view_words / sizeof *view_words };
++    int stale = 0;
++    if (!view_far) return;
++    for (int i = 0; i < WORDS; i++) {
++        const uint8_t *p = &s->wram_h[view_words[i].addr & (WRAM_H_SIZE - 1u)];
++        uint16_t v = (uint16_t)(p[0] << 8 | p[1]);
++        if (v == view_words[i].now) continue;
++        if (v != view_words[i].was) return;
++        stale = 1;
++    }
++    if (!stale) return;
++    for (int i = 0; i < WORDS; i++)
++        if (view_words[i].was != view_words[i].now)
++            ar_write(s, view_words[i].addr, view_words[i].now, 2);
++    fprintf(stderr, "[view] longer view distance on (field %llu)\n", (unsigned long long)s->frames);
++}
++
+ void cheats_tick(saturn *s)
+ {
+     int skip = 0;
++    view_distance_tick(s);
+     if (!ar_active) return;
+     if (s->frames % 60u == 0) {
+         long long stamp = ar_file_stamp();
+diff --git a/runner/src/window.c b/runner/src/window.c
+index b45b70f..8868f5e 100644
+--- a/runner/src/window.c
++++ b/runner/src/window.c
+@@ -686,6 +686,16 @@ int main(int argc, char **argv)
+                         on = *p != '0';
+                     }
+                 }
++                /* "ViewDistance=1" draws the dungeon further (view_distance_tick). */
++                if (!strncmp(p, "ViewDistance", 12)) {
++                    p += 12;
++                    while (*p == ' ' || *p == '\t') p++;
++                    if (*p == '=') {
++                        p++;
++                        while (*p == ' ' || *p == '\t') p++;
++                        view_distance_set(*p == '1');
++                    }
++                }
+             }
+             if (sf) fclose(sf);
+             if (!mp) {
