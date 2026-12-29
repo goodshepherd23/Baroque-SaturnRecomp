@@ -296,6 +296,10 @@ are in `kit\patches`. Those from before v0.1.12 were offered back to the author 
 - **Longer view distance**, off by default (`0014-view-distance.patch`). The runtime changes
   the limits in the game's own code while it is in memory; the disc image is not touched.
   Seven tiles stay within the 255 models the game can put in one picture; ten did not.
+- **Faster frame interpolation** (`0015-faster-interpolation.patch`). Pairing up the polygons of
+  two pictures compared every group of candidate motions with every other one and read each
+  texture byte by byte. It now looks only at neighbouring groups and compares textures
+  directly, with the same result in about a third of the time.
 - **Action Replay code support** (`cheats.txt`).
 - Two small diagnostics improvements.
 
@@ -414,7 +418,7 @@ prefix, at `AppData/Local/Baroque-SaturnRecomp/game/backup.bin`: copy that file 
 From v0.1.16, releases are built by GitHub Actions from this repository's source
 (`.github/workflows/release.yml`). To check that your download is one of those builds:
 
-`gh attestation verify Baroque-SaturnRecomp-v0.1.20-windows-x64.zip --repo goodshepherd23/Baroque-SaturnRecomp`
+`gh attestation verify Baroque-SaturnRecomp-v0.1.21-windows-x64.zip --repo goodshepherd23/Baroque-SaturnRecomp`
 
 ## Legal
 
