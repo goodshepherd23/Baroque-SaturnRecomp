@@ -35,7 +35,8 @@ $Packages     = 'mingw-w64-x86_64-gcc mingw-w64-x86_64-SDL2 mingw-w64-x86_64-vul
 $PlMpegCommit = 'c871f2be022ece7ef4f64230b4fb8e1fb9eb6023'
 $PlMpegSha256 = '3a8cb30c83c2a1147719c30fe0c8b93da2987aa43140077c575b39aaa75fc2c9'
 # ffmpeg (and Python to drive it) make the cleaned-up movies from your disc at setup; not part of the runtime.
-$MoviePackages = 'mingw-w64-x86_64-ffmpeg mingw-w64-x86_64-python'
+# From MSYS2's ucrt64 packages: its mingw64 ones no longer include ffmpeg.
+$MoviePackages = 'mingw-w64-ucrt-x86_64-ffmpeg mingw-w64-ucrt-x86_64-python'
 
 $kit     = "$Root\kit"
 $tools   = "$Data\tools"
@@ -204,7 +205,8 @@ function Invoke-Movies {
         if (-not (Test-Path -LiteralPath $bash)) { Write-Host 'No build tools here; the game shows its own movies.' -ForegroundColor Yellow; return }
         Step 'Cleaning up the movies (MPEG-1, a couple of minutes the first time, about 200 MB)'
         Progress 0.85 'Cleaning up the movies'
-        $ffmpeg = "$mingw\ffmpeg.exe"; $python = "$mingw\python.exe"
+        $movieBin = "$msys\ucrt64\bin"
+        $ffmpeg = "$movieBin\ffmpeg.exe"; $python = "$movieBin\python.exe"
         $ffMarker = "$tools\.packages-movies"
         if (-not (Test-Path -LiteralPath $ffmpeg) -or -not (Test-Path -LiteralPath $python) -or (Read-Marker $ffMarker) -ne $MoviePackages) {
             Write-Host 'Installing ffmpeg into the build tools...'
@@ -220,7 +222,7 @@ function Invoke-Movies {
         if (-not (Test-Path -LiteralPath $ffmpeg) -or -not (Test-Path -LiteralPath $python)) {
             Write-Host 'ffmpeg could not be installed; the game shows its own movies. Run setup again to retry.' -ForegroundColor Yellow; return
         }
-        $env:PATH = "$mingw;$env:PATH"
+        $env:PATH = "$movieBin;$env:PATH"
         Native { & $python -I -X utf8 "$kit\movies.py" --out $movies --ext CAK --ffmpeg $ffmpeg --disc $discFull 2>&1 | ForEach-Object { "$_" } }
         if ($LASTEXITCODE -eq 0) { Set-Content -LiteralPath $marker -Value $want -Encoding UTF8 }
         else { Write-Host 'Some movies could not be cleaned up; those show as the original. Setup tries again next time.' -ForegroundColor Yellow }
