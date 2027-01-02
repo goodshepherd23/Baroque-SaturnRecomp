@@ -168,6 +168,61 @@
         {"label": "8192", "set": {"Audio/AudioBuffer": "8192"}}
       ],
       "defaults": {"Audio/AudioBuffer": "2048"}
+    },
+    {
+      "id": "cheat_hp",
+      "label": "Infinite HP",
+      "group": "Cheats",
+      "help": "HP stays at 999. Cheats can also be switched in the game with F1, in the Outer World.",
+      "choices": [
+        {"label": "Off", "set": {"Cheats/InfiniteHP": "0"}},
+        {"label": "On", "set": {"Cheats/InfiniteHP": "1"}}
+      ],
+      "defaults": {"Cheats/InfiniteHP": "0"}
+    },
+    {
+      "id": "cheat_vt",
+      "label": "Infinite VT",
+      "group": "Cheats",
+      "help": "Vitality stays at 99, so it never drains.",
+      "choices": [
+        {"label": "Off", "set": {"Cheats/InfiniteVT": "0"}},
+        {"label": "On", "set": {"Cheats/InfiniteVT": "1"}}
+      ],
+      "defaults": {"Cheats/InfiniteVT": "0"}
+    },
+    {
+      "id": "cheat_exp",
+      "label": "Faster level ups",
+      "group": "Cheats",
+      "help": "Experience is pinned high, so you level up fast. Your save keeps it.",
+      "choices": [
+        {"label": "Off", "set": {"Cheats/MaxEXP": "0"}},
+        {"label": "On", "set": {"Cheats/MaxEXP": "1"}}
+      ],
+      "defaults": {"Cheats/MaxEXP": "0"}
+    },
+    {
+      "id": "cheat_status",
+      "label": "Max status",
+      "group": "Cheats",
+      "help": "HP, VT and two more stats at 999. VT then overflows its display. Your save keeps them.",
+      "choices": [
+        {"label": "Off", "set": {"Cheats/MaxStatus": "0"}},
+        {"label": "On", "set": {"Cheats/MaxStatus": "1"}}
+      ],
+      "defaults": {"Cheats/MaxStatus": "0"}
+    },
+    {
+      "id": "cheat_turn",
+      "label": "Turn twice as fast",
+      "group": "Cheats",
+      "help": "Each 90-degree turn plays at double speed.",
+      "choices": [
+        {"label": "Off", "set": {"Cheats/FastTurn": "0"}},
+        {"label": "On", "set": {"Cheats/FastTurn": "1"}}
+      ],
+      "defaults": {"Cheats/FastTurn": "0"}
     }
   ],
   "saves": [
