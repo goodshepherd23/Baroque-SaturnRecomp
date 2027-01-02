@@ -8,6 +8,8 @@
 # DAAAAAAA VVVV (only run the next line if the value equals VVVV).
 # F/B master codes are accepted and ignored - no cartridge is needed.
 # You can paste in more codes from any Saturn Action Replay list.
+#
+# The cheats below are also in the game's own menu: F1 > Cheats.
 
 # Master code (not needed here, kept for reference)
 - Master code

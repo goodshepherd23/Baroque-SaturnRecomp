@@ -98,7 +98,7 @@ started. The author tests the Linux setup on Ubuntu with Wine, not with Proton.
 | X / Y / Z | R / T / Y | X / Y / LB |
 | L / R | Q / E | LT / RT |
 
-**F1** opens the runtime's settings (resolution, fullscreen, filtering, volume).
+**F1** opens the runtime's settings (resolution, fullscreen, filtering, volume, cheats).
 **Esc** quits. The game starts fullscreen. Turn that off in F1 or with
 `Fullscreen=0` in `settings.ini`.
 
@@ -214,15 +214,19 @@ in `settings.ini`. Lower values (down to 256) reduce latency, and higher values
 
 ## Cheats
 
-Edit `game\cheats.txt` in the data folder. Change the `-` in front of a cheat's
-name to `+` to turn it on. The file is re-read while the game runs. Included, all off by default:
+Press **F1** and open the **Cheats** tab. All are off by default. They can be switched in the
+Outer World only, not in the tower; those that are on keep working inside. The same switches
+are on the game's page in RecompLauncher.
 
 - Infinite HP, Infinite VT (checked against the game's memory)
 - Faster level ups / max EXP, Max status (from almarsguides.com)
 - Faster camera turning (2x). Baroque turns in 90-degree steps; this doubles how
   fast each step plays, and the view still stops square to the corridors.
 
-You can paste in other Saturn Action Replay codes. Types `1` (16-bit write),
+Your save keeps what the HP, EXP and status cheats changed, so turning them off does not undo it.
+
+`game\cheats.txt` in the data folder still works, anywhere in the game. Change the `-` in front of
+a cheat's name to `+` to turn it on; the file is re-read while the game runs. You can paste in other Saturn Action Replay codes. Types `1` (16-bit write),
 `3` (8-bit write) and `D` (16-bit compare) are supported. Master codes (`F`/`B`)
 are not needed and are skipped.
 
@@ -300,7 +304,7 @@ are in `kit\patches`. Those from before v0.1.12 were offered back to the author 
   two pictures compared every group of candidate motions with every other one and read each
   texture byte by byte. It now looks only at neighbouring groups and compares textures
   directly, with the same result in about a third of the time.
-- **Action Replay code support** (`cheats.txt`).
+- **Action Replay code support** (`cheats.txt`), and a Cheats tab in F1 (`0016-cheats-page.patch`).
 - Two small diagnostics improvements.
 
 The runtime is built with a performance profile (PGO) recorded while playing
@@ -390,7 +394,7 @@ the game. They call the same `kit\setup.ps1` as `Baroque.exe`. The Linux downloa
 
 The launcher's game page also shows the options from `settings.ini`: window mode, internal
 resolution (1x to 8x), texture filtering, FXAA, model smoothing, widescreen, view distance, frame interpolation,
-volume, mute and the audio buffer. It edits the same file F1 does, in the data folder, so both
+volume, mute, the audio buffer and the cheats. It edits the same file F1 does, in the data folder, so both
 always agree.
 
 Started from RecompLauncher, the data folder is the game's own `recompdata` folder inside its
